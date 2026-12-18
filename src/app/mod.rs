@@ -405,6 +405,9 @@ pub struct GlyphApp {
     shell_command_edit: String,
     copy_on_select: bool,
     shell_history: CommandHistory,
+    pending_history: Option<std::sync::mpsc::Receiver<CommandHistory>>,
+    pending_fonts: Option<std::sync::mpsc::Receiver<FontDefinitions>>,
+    first_frame: bool,
     cursor_style: String,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -480,35 +483,90 @@ pub struct GlyphApp {
 
 pub(crate) struct Startup {
     config: AppConfig,
-    worker: Option<std::thread::JoinHandle<(FontDefinitions, CommandHistory)>>,
+    fonts: Option<std::sync::mpsc::Receiver<FontDefinitions>>,
+    history: Option<std::sync::mpsc::Receiver<CommandHistory>>,
+}
+
+// Consume only completed results, including when a worker exited early.
+fn ready<T>(slot: &mut Option<std::sync::mpsc::Receiver<T>>) -> Option<T> {
+    match slot.as_ref()?.try_recv() {
+        Ok(value) => { *slot = None; Some(value) }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => { *slot = None; None }
+        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+    }
+}
+
+fn background<T: Send + 'static>(name: &str, load: impl FnOnce() -> T + Send + 'static)
+    -> std::sync::mpsc::Receiver<T>
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Err(err) = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let _ = tx.send(load());
+    }) {
+        log::warn!("Could not start {name}: {err}");
+    }
+    rx
 }
 
 impl Startup {
     pub(crate) fn new() -> Self {
-        Self { config: load_config(), worker: None }
+        Self { config: load_config(), fonts: None, history: None }
     }
 
     pub(crate) fn spawn_params(&self) -> (Option<String>, Option<String>) {
         config::initial_spawn_params(&self.config)
     }
 
-    pub(crate) fn prepare(mut self) -> Self {
-        let enabled = self.config.command_history;
-        self.worker = std::thread::Builder::new().name("glyph-startup".into())
-            .spawn(move || Self::load(enabled)).ok();
-        self
+    pub(crate) fn initial_size(&self) -> [f32; 2] {
+        let [w, h] = [self.config.window_width, self.config.window_height];
+        if w >= 500.0 && h >= 300.0 { [w, h] } else { [1100.0, 720.0] }
     }
 
-    fn load(enabled: bool) -> (FontDefinitions, CommandHistory) {
-        (build_font_definitions(), CommandHistory::load(enabled, load_shell_history))
+    pub(crate) fn prepare(mut self) -> Self {
+        self.fonts = Some(background("glyph-fonts", || {
+            let fonts = build_font_definitions();
+            crate::timing("fonts ready");
+            fonts
+        }));
+        self.history = self.config.command_history.then(history_worker);
+        self
     }
 }
 
+fn history_worker() -> std::sync::mpsc::Receiver<CommandHistory> {
+    background("glyph-history", || {
+        let history = CommandHistory::load(true, load_shell_history);
+        crate::timing("history ready");
+        history
+    })
+}
+
 impl GlyphApp {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>, startup: Startup, pty: PtyHandle, cols: usize, rows: usize) -> Self {
+    fn poll_startup(&mut self, ctx: &egui::Context) {
+        if let Some(history) = ready(&mut self.pending_history) {
+            for tab in &mut self.tabs {
+                for pane in &mut tab.panes {
+                    pane.history.append_older(&history);
+                    pane.update_suggestion();
+                }
+            }
+            self.shell_history = history;
+        }
+        if let Some(fonts) = ready(&mut self.pending_fonts) {
+            ctx.set_fonts(fonts);
+            self.cell_font_size = None;
+            ctx.request_repaint();
+        }
+        if self.pending_fonts.is_some() || self.pending_history.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+        }
+    }
+
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>, mut startup: Startup, pty: PtyHandle, cols: usize, rows: usize) -> Self {
         let cfg = startup.config;
-        let (fonts, shell_history) = startup.worker.and_then(|worker| worker.join().ok())
-            .unwrap_or_else(|| Startup::load(cfg.command_history));
+        let fonts = ready(&mut startup.fonts).unwrap_or_else(primary_fonts);
+        let shell_history = ready(&mut startup.history)
+            .unwrap_or_else(|| CommandHistory::load(cfg.command_history, VecDeque::new));
         let themes = Theme::presets();
         let theme = themes.iter().find(|t| t.name == cfg.theme_name).cloned().unwrap_or_else(Theme::dracula);
         cc.egui_ctx.set_fonts(fonts);
@@ -545,6 +603,9 @@ impl GlyphApp {
             shell_command_edit: cfg.shell_command.clone(),
             copy_on_select: cfg.copy_on_select,
             shell_history,
+            pending_history: startup.history,
+            pending_fonts: startup.fonts,
+            first_frame: true,
             cursor_style: cfg.cursor_style.clone(),
             show_settings: false,
             settings_tab: SettingsTab::Temas,
@@ -609,13 +670,12 @@ impl GlyphApp {
     /// Restore the persisted window geometry/fullscreen state once, on the
     /// first rendered frame (viewport commands need a live context).
     fn restore_window_state(&mut self, ctx: &egui::Context) {
-        let (w, h, maximized, fullscreen) = self.saved_window;
+        let (_, _, maximized, fullscreen) = self.saved_window;
         if fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         } else if maximized {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-        } else if w >= 500.0 && h >= 300.0 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+
         }
     }
 
@@ -4071,7 +4131,9 @@ impl GlyphApp {
         settings_section(ui, "Historial de comandos", c, |ui| {
             let mut enabled = self.shell_history.0.is_some();
             if ui.checkbox(&mut enabled, "Habilitar historial de comandos y sugerencias").changed() {
-                self.shell_history = CommandHistory::load(enabled, load_shell_history);
+                // Drop the previous receiver so stale results cannot re-enable history.
+                self.pending_history = enabled.then(history_worker);
+                self.shell_history = CommandHistory::load(enabled, VecDeque::new);
                 for tab in &mut self.tabs {
                     for pane in &mut tab.panes {
                         pane.history = self.shell_history.clone();
@@ -4430,6 +4492,7 @@ impl eframe::App for GlyphApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        self.poll_startup(ctx);
         if !self.drain_ptys() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -4478,6 +4541,10 @@ impl eframe::App for GlyphApp {
         self.render_toast(ctx);
         self.handle_window_resize(ctx);
         self.sync_window_state(ctx);
+        if self.first_frame {
+            self.first_frame = false;
+            crate::timing("first UI frame prepared");
+        }
 
         // Last tab/pane closed during this frame: close the window now
         // rather than relying on a further frame being scheduled (the
@@ -4670,6 +4737,13 @@ struct CommandHistory(Option<VecDeque<String>>);
 impl CommandHistory {
     fn load(enabled: bool, read: impl FnOnce() -> VecDeque<String>) -> Self {
         Self(enabled.then(read))
+    }
+
+    fn append_older(&mut self, older: &Self) {
+        let (Some(entries), Some(saved)) = (&mut self.0, &older.0) else { return; };
+        let recent: std::collections::HashSet<_> = entries.iter().cloned().collect();
+        let remaining = 2000usize.saturating_sub(entries.len());
+        entries.extend(saved.iter().filter(|cmd| !recent.contains(*cmd)).take(remaining).cloned());
     }
 
     fn record(&mut self, text: &str) {
@@ -5798,7 +5872,7 @@ fn fallback_variant_penalty(path: &str) -> (usize, usize) {
     (penalty, path.len())
 }
 
-fn build_font_definitions() -> FontDefinitions {
+fn primary_fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut candidates: Vec<String> = Vec::new();
 
@@ -5896,6 +5970,11 @@ fn build_font_definitions() -> FontDefinitions {
     //    wins over a proportional Nerd Font's double-width icons.
     insert_bundled_font(&mut fonts, "bundled_nerd_symbols_mono", BUNDLED_NERD_FONT);
 
+    fonts
+}
+
+fn build_font_definitions() -> FontDefinitions {
+    let mut fonts = primary_fonts();
     // 2. System symbol/icon fonts, notably a user-installed Nerd Font for
     //    Private Use Area icons a bundled font lacks, and monospaced
     //    symbol fonts such as FreeMono whose advances match the cell
@@ -6937,6 +7016,24 @@ mod tests {
         assert_eq!(history.suggest("cargo t"), Some("est".to_string()));
         assert_eq!(history.suggest("docker"), None); // never executed
         assert_eq!(history.suggest(""), None);
+    }
+
+    #[test]
+    fn pending_resources_never_block_or_revive_disabled_history() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut pending = Some(rx);
+        assert!(ready(&mut pending).is_none());
+        let saved = CommandHistory::load(true, || VecDeque::from(["old".into(), "new".into()]));
+        assert!(tx.send(saved).is_ok());
+        let saved = ready(&mut pending).unwrap();
+        assert!(pending.is_none());
+        let mut pane = CommandHistory::load(true, VecDeque::new);
+        pane.record("new");
+        pane.append_older(&saved);
+        assert_eq!(pane.0.unwrap(), VecDeque::from(["new".to_owned(), "old".to_owned()]));
+        let mut disabled = CommandHistory::load(false, VecDeque::new);
+        disabled.append_older(&saved);
+        assert!(disabled.0.is_none());
     }
 
     #[test]

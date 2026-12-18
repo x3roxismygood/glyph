@@ -116,7 +116,18 @@ fn print_help() {
     println!("      --cwd DIR  Abrir la terminal en la carpeta DIR");
 }
 
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn timing(stage: &str) {
+    if let Some(start) = START.get() {
+        eprintln!("Glyph +{:.1} ms  {stage}", start.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 fn main() -> Result<()> {
+    if std::env::var_os("GLYPH_TIMING").is_some() {
+        let _ = START.set(std::time::Instant::now());
+    }
     env_logger::init();
 
     // Handle CLI flags before spawning any PTY or GUI, so the binary stays
@@ -193,6 +204,14 @@ fn main() -> Result<()> {
         }
     }
 
+    timing("config loaded");
+    #[cfg(target_os = "linux")]
+    let pty_worker = std::thread::Builder::new().name("glyph-pty".into()).spawn(move || {
+        let pty = spawn_pty(configured_shell, cwd, cols, rows, script)?;
+        timing("PTY opened");
+        Ok::<_, anyhow::Error>(pty)
+    })?;
+    #[cfg(not(target_os = "linux"))]
     let pty = spawn_pty(configured_shell, cwd, cols, rows, script)?;
 
     #[cfg(target_os = "macos")]
@@ -203,7 +222,7 @@ fn main() -> Result<()> {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Glyph Terminal")
         .with_app_id("glyph-terminal")
-        .with_inner_size([1100.0, 720.0])
+        .with_inner_size(startup.initial_size())
         .with_min_inner_size([500.0, 300.0])
         // Accept OS file drops (e.g. dragging a file into the terminal inserts
         // its path). Required on Windows and harmless on other platforms.
@@ -238,10 +257,16 @@ fn main() -> Result<()> {
         ..Default::default()
     };
 
+    timing("starting graphics");
     eframe::run_native(
         "Glyph Terminal",
         options,
         Box::new(move |cc| {
+            timing("graphics initialized");
+            #[cfg(target_os = "linux")]
+            let pty = pty_worker.join()
+                .map_err(|_| std::io::Error::other("PTY worker panicked"))?
+                .map_err(|err| err.into_boxed_dyn_error())?;
             Ok(Box::new(GlyphApp::new(
                 cc,
                 startup,
