@@ -1,0 +1,290 @@
+name: Test Glyph quick
+on:
+  push:
+    branches: [verify/glyph-quick]
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+  APP_NAME: glyph-terminal
+  BIN_NAME: glyph-terminal
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            VERSION="${REF_NAME#v}"
+          else
+            VERSION=$(grep '^version' Cargo.toml | head -n1 | sed 's/.*"\(.*\)".*/\1/')
+          fi
+          VERSION="$VERSION~quick.${GITHUB_RUN_NUMBER}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION (tag: v$VERSION)"
+
+  build-linux:
+    name: Build Linux (.deb)
+    needs: prepare
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || inputs.targets == 'linux' }}
+    runs-on: ubuntu-latest
+    # Keep the Linux ABI independent of the hosted runner image.
+    container: rust:1-bookworm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            libwayland-dev libxkbcommon-dev \
+            dpkg-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-bookworm
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Package .deb
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ARCH="amd64"
+          PKGDIR="pkg/${APP_NAME}_${VERSION}_${ARCH}"
+          mkdir -p \
+            "$PKGDIR/DEBIAN" \
+            "$PKGDIR/usr/bin" \
+            "$PKGDIR/usr/share/applications" \
+            "$PKGDIR/usr/share/doc/${APP_NAME}" \
+            "$PKGDIR/usr/share/icons/hicolor/512x512/apps" \
+            "$PKGDIR/usr/share/pixmaps"
+
+          install -m 0755 "target/release/${BIN_NAME}" "$PKGDIR/usr/bin/${BIN_NAME}"
+          install -m 0644 README.md "$PKGDIR/usr/share/doc/${APP_NAME}/README.md"
+          install -m 0644 assets/logo.png "$PKGDIR/usr/share/icons/hicolor/512x512/apps/${APP_NAME}.png"
+          install -m 0644 assets/logo.png "$PKGDIR/usr/share/pixmaps/${APP_NAME}.png"
+
+          # dpkg-shlibdeps needs a source control file even in stdout mode.
+          mkdir -p debian
+          cat > debian/control <<EOF
+          Source: ${APP_NAME}
+          Maintainer: Maalfer <maalfer@users.noreply.github.com>
+
+          Package: ${APP_NAME}
+          Architecture: ${ARCH}
+          Description: Glyph Terminal
+          EOF
+          DEPS=$(dpkg-shlibdeps -O -e"$PKGDIR/usr/bin/${BIN_NAME}" | sed -n 's/^shlibs:Depends=//p')
+          echo "Detected dependencies: $DEPS"
+          if [[ ! "$DEPS" =~ libc6\ \(\>=[[:space:]]+([0-9.]+) ]]; then
+            echo "Missing versioned libc6 dependency" >&2
+            exit 1
+          fi
+          dpkg --compare-versions "${BASH_REMATCH[1]}" le 2.36 || {
+            echo "Binary exceeds the Bookworm glibc baseline" >&2
+            exit 1
+          }
+
+          cat > "$PKGDIR/DEBIAN/control" <<EOF
+          Package: ${APP_NAME}
+          Version: ${VERSION}
+          Depends: ${DEPS}
+          Section: utils
+          Priority: optional
+          Architecture: ${ARCH}
+          Maintainer: Maalfer <maalfer@users.noreply.github.com>
+          Homepage: https://github.com/Maalfer/glyph
+          Description: Glyph Terminal - modern terminal emulator written in Rust
+           A modern Warp-style terminal emulator built with Rust and eframe.
+           Includes PTY-backed terminal emulation, themes, and settings UI.
+          EOF
+
+          cat > "$PKGDIR/usr/share/applications/${APP_NAME}.desktop" <<EOF
+          [Desktop Entry]
+          Name=Glyph Terminal
+          Comment=Modern terminal emulator
+          Exec=${BIN_NAME}
+          Icon=${APP_NAME}
+          Terminal=false
+          Type=Application
+          Categories=System;TerminalEmulator;Utility;
+          StartupWMClass=${BIN_NAME}
+          EOF
+
+          cat > "$PKGDIR/DEBIAN/postinst" <<'EOF'
+          #!/bin/sh
+          set -e
+          if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+          fi
+          if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+          fi
+          exit 0
+          EOF
+          chmod 0755 "$PKGDIR/DEBIAN/postinst"
+
+          mkdir -p dist
+          dpkg-deb --root-owner-group --build "$PKGDIR" "dist/${APP_NAME}_${VERSION}_${ARCH}.deb"
+          cp "target/release/${BIN_NAME}" "dist/${APP_NAME}-linux-x86_64"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: glyph-quick-amd64
+          path: dist/*
+
+
+      - name: Verify the installed package and ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          dpkg-deb -f dist/*.deb Depends
+          apt-get install -y ./dist/*.deb
+          bin=/usr/bin/glyph-terminal
+          cmp "$bin" target/release/glyph-terminal
+          ldd "$bin" | tee /tmp/libs
+          if grep -q 'not found' /tmp/libs; then exit 1; fi
+          version=$(readelf --version-info "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "Highest required version: $version"
+          dpkg --compare-versions "${version#GLIBC_}" le 2.36
+
+      - name: Check mouse selection in Glyph under Xvfb
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get install -y --no-install-recommends xvfb xauth xdotool xclip libgl1-mesa-dri libxkbcommon-x11-0 libx11-xcb1 libxcb-xfixes0 libxcb-render0 libxcb-shape0 libxcb-randr0 libxcb-xinput0 libxcb-xkb1 libxinerama1 libxcursor1 libxrandr2 libxi6 libgl1 libegl1 libegl-mesa0
+          export XDG_CONFIG_HOME=$(mktemp -d)
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          export LIBGL_ALWAYS_SOFTWARE=1 SHELL=/bin/bash
+          mkdir -p "$XDG_CONFIG_HOME/glyph-terminal"
+          printf 'command_history=false\ncopy_on_select=true\nglyph_prompt=false\nwindow_width=900\nwindow_height=600\n' > "$XDG_CONFIG_HOME/glyph-terminal/config.conf"
+          xvfb-run -a -s '-screen 0 1440x1000x24' bash -eu <<'SCRIPT'
+          glyph-terminal &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          win=$(timeout 25 xdotool search --sync --onlyvisible --pid "$pid" | head -1)
+          xdotool windowfocus "$win"
+          sleep 2
+          eval "$(xdotool getwindowgeometry --shell "$win")"
+          echo "Window: $WIDTH x $HEIGHT"
+          xdotool type --delay 70 'seq 1 200'
+          xdotool key Return
+          sleep 2
+          drag() {
+            xdotool mousemove --window "$win" "$1" "$2" mousedown 1
+            sleep .3
+            xdotool mousemove --window "$win" 60 "$((HEIGHT / 2))"
+            sleep .3
+            xdotool mousemove --window "$win" "$3" "$4"
+            sleep 5
+            xdotool mouseup 1
+            sleep .6
+            timeout 5 xclip -selection clipboard -o > /tmp/selected
+            echo "Rows copied: $(wc -l < /tmp/selected)"
+            for line in 25 100 175; do grep -qx "$line" /tmp/selected; done
+          }
+          drag 160 "$((HEIGHT - 100))" 8 18
+          printf reset | xclip -selection clipboard
+          drag 8 110 160 "$((HEIGHT - 2))"
+          SCRIPT
+
+      - name: Fetch previous combined build for comparison
+        uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50364468036
+          name: glyph-fast-amd64
+          path: baseline
+
+      - name: Time first painted window on the same display
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get install -y --no-install-recommends python3-xlib fonts-dejavu-core
+          chmod +x baseline/glyph-terminal-linux-x86_64
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          export LIBGL_ALWAYS_SOFTWARE=1 SHELL=/bin/bash
+          xvfb-run -a -s '-screen 0 1440x1000x24' /usr/bin/python3 -u - <<'PY'
+          import os, subprocess, time, tempfile, statistics
+          from pathlib import Path
+          from Xlib import X, display, error
+          d = display.Display()
+          root = d.screen().root
+          bins = ['baseline/glyph-terminal-linux-x86_64', '/usr/bin/glyph-terminal']
+          def launch(which):
+              start = time.monotonic()
+              p = subprocess.Popen([bins[which]], start_new_session=True)
+              try:
+                  while time.monotonic() - start < 10:
+                      if p.poll() is not None: raise RuntimeError('early exit')
+                      for win in root.query_tree().children:
+                          try:
+                              if win.get_attributes().map_state != X.IsViewable: continue
+                              if win.get_geometry().width < 500: continue
+                              data = win.get_image(0,0,480,100,X.ZPixmap,0xffffffff).data
+                              if len(set(data[::16])) > 3:
+                                  return (time.monotonic()-start)*1000
+                          except (error.BadWindow,error.BadMatch,error.BadDrawable):
+                              pass
+                      time.sleep(.001)
+                  raise RuntimeError('no painted window')
+              finally:
+                  p.terminate()
+                  p.wait(timeout=5)
+                  d.sync()
+                  time.sleep(.08)
+          for mode in ('off','normal','large','fonts'):
+              home=Path(tempfile.mkdtemp())
+              os.environ.update(HOME=str(home),XDG_CONFIG_HOME=str(home/'config'),HISTFILE=str(home/'.bash_history'))
+              cfg=home/'config/glyph-terminal/config.conf'
+              cfg.parent.mkdir(parents=True)
+              cfg.write_text('command_history='+('false' if mode=='off' else 'true')+'\nglyph_prompt=false\n')
+              with (home/'.bash_history').open('w') as f:
+                  for i in range(500000 if mode=='large' else 2000): print('echo sample command number',i,file=f)
+              if mode=='fonts':
+                  fonts=home/'.local/share/fonts'
+                  fonts.mkdir(parents=True)
+                  for i in range(15000): (fonts/f'ExampleFont{i}.ttf').touch()
+              launch(0)
+              os.environ['GLYPH_TIMING']='1'
+              launch(1)
+              del os.environ['GLYPH_TIMING']
+              samples=[[],[]]
+              for i in range(12):
+                  for k in (i%2,1-i%2): samples[k].append(launch(k))
+              a,b=map(statistics.median,samples)
+              print(f'BENCH {mode} old={a:.2f} new={b:.2f} improvement={100*(1-b/a):.1f}%')
+              print('SAMPLES',[[round(x,1) for x in group] for group in samples])
+          PY
