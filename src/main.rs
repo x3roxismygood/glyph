@@ -16,6 +16,13 @@ use anyhow::Result;
 use app::GlyphApp;
 use pty::PtyHandle;
 
+#[cfg(target_os = "linux")]
+fn load_icon() -> Option<eframe::egui::viewport::IconData> {
+    let rgba: &[u8; 128 * 128 * 4] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.rgba"));
+    Some(eframe::egui::viewport::IconData { rgba: rgba.to_vec(), width: 128, height: 128 })
+}
+
+#[cfg(not(target_os = "linux"))]
 fn load_icon() -> Option<eframe::egui::viewport::IconData> {
     let bytes = include_bytes!("../assets/logo.png");
     let image = image::load_from_memory(bytes).ok()?.into_rgba8();
@@ -157,7 +164,8 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     crate::macos_window::set_dock_icon();
 
-    let (configured_shell, configured_cwd) = app::initial_spawn_params();
+    let startup = app::Startup::new();
+    let (configured_shell, configured_cwd) = startup.spawn_params();
     let mut cwd = cli_cwd
         .as_ref()
         .map(|path| path_string(path))
@@ -190,6 +198,8 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     crate::macos_window::register_open_urls_handler();
 
+    // Overlap disk reads and font decompression with window/GL initialization.
+    let startup = startup.prepare();
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Glyph Terminal")
         .with_app_id("glyph-terminal")
@@ -234,6 +244,7 @@ fn main() -> Result<()> {
         Box::new(move |cc| {
             Ok(Box::new(GlyphApp::new(
                 cc,
+                startup,
                 pty,
                 cols as usize,
                 rows as usize,

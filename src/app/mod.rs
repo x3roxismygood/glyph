@@ -11,7 +11,6 @@ use std::collections::{HashMap, VecDeque};
 
 mod config;
 
-pub use config::initial_spawn_params;
 pub(crate) use config::{ensure_shell_integration, shell_integration};
 #[cfg(windows)]
 pub(crate) use config::ensure_powershell_cwd_integration;
@@ -479,26 +478,50 @@ pub struct GlyphApp {
     shortcut_error: Option<String>,
 }
 
+pub(crate) struct Startup {
+    config: AppConfig,
+    worker: Option<std::thread::JoinHandle<(FontDefinitions, CommandHistory)>>,
+}
+
+impl Startup {
+    pub(crate) fn new() -> Self {
+        Self { config: load_config(), worker: None }
+    }
+
+    pub(crate) fn spawn_params(&self) -> (Option<String>, Option<String>) {
+        config::initial_spawn_params(&self.config)
+    }
+
+    pub(crate) fn prepare(mut self) -> Self {
+        let enabled = self.config.command_history;
+        self.worker = std::thread::Builder::new().name("glyph-startup".into())
+            .spawn(move || Self::load(enabled)).ok();
+        self
+    }
+
+    fn load(enabled: bool) -> (FontDefinitions, CommandHistory) {
+        (build_font_definitions(), CommandHistory::load(enabled, load_shell_history))
+    }
+}
+
 impl GlyphApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, pty: PtyHandle, cols: usize, rows: usize) -> Self {
-        let cfg = load_config();
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>, startup: Startup, pty: PtyHandle, cols: usize, rows: usize) -> Self {
+        let cfg = startup.config;
+        let (fonts, shell_history) = startup.worker.and_then(|worker| worker.join().ok())
+            .unwrap_or_else(|| Startup::load(cfg.command_history));
         let themes = Theme::presets();
         let theme = themes.iter().find(|t| t.name == cfg.theme_name).cloned().unwrap_or_else(Theme::dracula);
-        setup_fonts(&cc.egui_ctx);
+        cc.egui_ctx.set_fonts(fonts);
         setup_style(&cc.egui_ctx, &theme);
         // Replace winit's minimal default menu with Glyph's native macOS menu
         // bar (Ajustes, terminal actions and window controls).
         #[cfg(target_os = "macos")]
         crate::macos_window::install_menu(&cc.egui_ctx);
-        let shell_history = CommandHistory::load(cfg.command_history, load_shell_history);
         let mut first = Tab::new_with_history(pty, cols, rows, &theme, 0, 0, shell_history.clone());
         first.panes[0].term.max_scrollback = cfg.max_scrollback;
         first.new_tab_title_pending = true;
         first.initial_cwd = first.panes[0].pty.cwd();
-        let cwd = first
-            .panes[0]
-            .pty
-            .cwd()
+        let cwd = first.initial_cwd.clone()
             .or_else(|| first.panes[0].term.cwd());
         let fallback = first.panes[0].term.title.clone();
         first.title = resolve_tab_title(
@@ -4679,6 +4702,17 @@ impl CommandHistory {
     }
 }
 
+fn history_tail(mut reader: impl std::io::Read + std::io::Seek) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::{Read, SeekFrom};
+    const LIMIT: u64 = 256 * 1024;
+    let len = reader.seek(SeekFrom::End(0))?;
+    let start = len.saturating_sub(LIMIT);
+    reader.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    reader.take(LIMIT).read_to_end(&mut bytes)?;
+    Ok((bytes, start > 0))
+}
+
 fn load_shell_history() -> VecDeque<String> {
     let home = match std::env::var_os("HOME") {
         Some(h) => std::path::PathBuf::from(h),
@@ -4724,36 +4758,26 @@ fn load_shell_history() -> VecDeque<String> {
         if !seen_paths.insert(key) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else { continue; };
-        let start = bytes.len().saturating_sub(256 * 1024);
-        let text = String::from_utf8_lossy(&bytes[start..]);
-        let text = if start > 0 {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok((bytes, truncated)) = std::fs::File::open(&path).and_then(history_tail) else { continue; };
+        let text = String::from_utf8_lossy(&bytes);
+        let text = if truncated {
             text.split_once('\n').map(|(_, rest)| rest).unwrap_or(&text)
         } else {
             &text
         };
         let fmt = detect_history_format(text, fmt);
 
-        let mut file_cmds: Vec<String> = Vec::new();
-        for cmd in parse_history_text(text, fmt) {
+        // A single set handles duplicates both within and across history files.
+        for cmd in parse_history_text(text, fmt).into_iter().rev() {
             let trimmed = cmd.trim();
             if trimmed.is_empty() || trimmed.contains('\n') || is_sensitive_command(trimmed) {
                 continue;
             }
-            file_cmds.push(trimmed.to_string());
-        }
-        // Dedup within file keeping the last (most recent) occurrence.
-        let mut seen_in_file: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut file_newest_first: Vec<String> = Vec::new();
-        for cmd in file_cmds.into_iter().rev() {
-            if seen_in_file.insert(cmd.clone()) {
-                file_newest_first.push(cmd);
-            }
-        }
-
-        for cmd in file_newest_first {
-            if seen_cmds.insert(cmd.clone()) {
-                merged_newest_first.push(cmd);
+            if seen_cmds.insert(trimmed.to_owned()) {
+                merged_newest_first.push(trimmed.to_owned());
                 if merged_newest_first.len() >= 2000 {
                     return VecDeque::from(merged_newest_first);
                 }
@@ -5742,10 +5766,6 @@ const FALLBACK_FONT_PATTERNS: &[&str] = &[
     "opensymbol",
 ];
 
-fn setup_fonts(ctx: &egui::Context) {
-    ctx.set_fonts(build_font_definitions());
-}
-
 /// Lowercase a font file name and drop separators so patterns match names
 /// like "Segoe UI Symbol.ttf" and "SymbolsNerdFontMono-Regular.ttf" alike.
 fn normalize_font_file_name(name: &str) -> String {
@@ -6049,7 +6069,7 @@ fn find_symbol_fonts_in(roots: &[std::path::PathBuf]) -> Vec<String> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if entry.file_type().map(|t| t.is_dir() || (t.is_symlink() && path.is_dir())).unwrap_or(false) {
                 if depth < MAX_DEPTH {
                     stack.push((path, depth + 1));
                 }
@@ -6917,6 +6937,18 @@ mod tests {
         assert_eq!(history.suggest("cargo t"), Some("est".to_string()));
         assert_eq!(history.suggest("docker"), None); // never executed
         assert_eq!(history.suggest(""), None);
+    }
+
+    #[test]
+    fn history_reads_only_the_requested_tail() {
+        use std::io::Cursor;
+        let mut data = vec![b'a'; 256 * 1024];
+        assert_eq!(history_tail(Cursor::new(&data)).unwrap(), (data.clone(), false));
+        data.extend_from_slice(b"\nlast command\n");
+        let (tail, truncated) = history_tail(Cursor::new(&data)).unwrap();
+        assert!(truncated);
+        assert_eq!(tail, &data[data.len() - 256 * 1024..]);
+        assert_eq!(history_tail(Cursor::new(b"")).unwrap(), (vec![], false));
     }
 
     #[test]
