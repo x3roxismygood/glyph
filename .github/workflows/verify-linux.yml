@@ -1,0 +1,176 @@
+name: Verify Linux release
+on:
+  push:
+    branches: [verify/linux-glibc]
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  APP_NAME: glyph-terminal
+  BIN_NAME: glyph-terminal
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            VERSION="${REF_NAME#v}"
+          else
+            VERSION=$(grep '^version' Cargo.toml | head -n1 | sed 's/.*"\(.*\)".*/\1/')
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION (tag: v$VERSION)"
+
+  build-linux:
+    name: Build Linux (.deb)
+    needs: prepare
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || inputs.targets == 'linux' }}
+    runs-on: ubuntu-latest
+    # Keep the Linux ABI independent of the hosted runner image.
+    container: rust:1-bookworm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            libwayland-dev libxkbcommon-dev \
+            dpkg-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-bookworm
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Package .deb
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ARCH="amd64"
+          PKGDIR="pkg/${APP_NAME}_${VERSION}_${ARCH}"
+          mkdir -p \
+            "$PKGDIR/DEBIAN" \
+            "$PKGDIR/usr/bin" \
+            "$PKGDIR/usr/share/applications" \
+            "$PKGDIR/usr/share/doc/${APP_NAME}" \
+            "$PKGDIR/usr/share/icons/hicolor/512x512/apps" \
+            "$PKGDIR/usr/share/pixmaps"
+
+          install -m 0755 "target/release/${BIN_NAME}" "$PKGDIR/usr/bin/${BIN_NAME}"
+          install -m 0644 README.md "$PKGDIR/usr/share/doc/${APP_NAME}/README.md"
+          install -m 0644 assets/logo.png "$PKGDIR/usr/share/icons/hicolor/512x512/apps/${APP_NAME}.png"
+          install -m 0644 assets/logo.png "$PKGDIR/usr/share/pixmaps/${APP_NAME}.png"
+
+          # dpkg-shlibdeps needs a source control file even in stdout mode.
+          mkdir -p debian
+          cat > debian/control <<EOF
+          Source: ${APP_NAME}
+          Maintainer: Maalfer <maalfer@users.noreply.github.com>
+
+          Package: ${APP_NAME}
+          Architecture: ${ARCH}
+          Description: Glyph Terminal
+          EOF
+          DEPS=$(dpkg-shlibdeps -O -e"$PKGDIR/usr/bin/${BIN_NAME}" | sed -n 's/^shlibs:Depends=//p')
+          echo "Detected dependencies: $DEPS"
+          if [[ ! "$DEPS" =~ libc6\ \(\>=[[:space:]]+([0-9.]+) ]]; then
+            echo "Missing versioned libc6 dependency" >&2
+            exit 1
+          fi
+          dpkg --compare-versions "${BASH_REMATCH[1]}" le 2.36 || {
+            echo "Binary exceeds the Bookworm glibc baseline" >&2
+            exit 1
+          }
+
+          cat > "$PKGDIR/DEBIAN/control" <<EOF
+          Package: ${APP_NAME}
+          Version: ${VERSION}
+          Depends: ${DEPS}
+          Section: utils
+          Priority: optional
+          Architecture: ${ARCH}
+          Maintainer: Maalfer <maalfer@users.noreply.github.com>
+          Homepage: https://github.com/Maalfer/glyph
+          Description: Glyph Terminal - modern terminal emulator written in Rust
+           A modern Warp-style terminal emulator built with Rust and eframe.
+           Includes PTY-backed terminal emulation, themes, and settings UI.
+          EOF
+
+          cat > "$PKGDIR/usr/share/applications/${APP_NAME}.desktop" <<EOF
+          [Desktop Entry]
+          Name=Glyph Terminal
+          Comment=Modern terminal emulator
+          Exec=${BIN_NAME}
+          Icon=${APP_NAME}
+          Terminal=false
+          Type=Application
+          Categories=System;TerminalEmulator;Utility;
+          StartupWMClass=${BIN_NAME}
+          EOF
+
+          cat > "$PKGDIR/DEBIAN/postinst" <<'EOF'
+          #!/bin/sh
+          set -e
+          if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+          fi
+          if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+          fi
+          exit 0
+          EOF
+          chmod 0755 "$PKGDIR/DEBIAN/postinst"
+
+          mkdir -p dist
+          dpkg-deb --root-owner-group --build "$PKGDIR" "dist/${APP_NAME}_${VERSION}_${ARCH}.deb"
+          cp "target/release/${BIN_NAME}" "dist/${APP_NAME}-linux-x86_64"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-artifacts
+          path: dist/*
+
+
+      - name: Verify the installed package and ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          dpkg-deb -f dist/*.deb Depends
+          apt-get install -y ./dist/*.deb
+          bin=/usr/bin/glyph-terminal
+          cmp "$bin" target/release/glyph-terminal
+          ldd "$bin" | tee /tmp/libs
+          if grep -q 'not found' /tmp/libs; then exit 1; fi
+          version=$(readelf --version-info "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "Highest required version: $version"
+          dpkg --compare-versions "${version#GLIBC_}" le 2.36
