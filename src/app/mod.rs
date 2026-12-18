@@ -74,7 +74,7 @@ struct Pane {
     term: Terminal,
     pty: PtyHandle,
     line: String,
-    history: VecDeque<String>,
+    history: CommandHistory,
     suggestion: Option<String>,
     sel_start: Option<CellPos>,
     sel_end: Option<CellPos>,
@@ -250,7 +250,7 @@ impl Pane {
         cols: usize,
         rows: usize,
         theme: &Theme,
-        history: VecDeque<String>,
+        history: CommandHistory,
     ) -> Self {
         let mut term = Terminal::new(cols, rows);
         term.apply_theme(theme);
@@ -283,21 +283,7 @@ impl Pane {
             self.sensitive_input = false;
             return;
         }
-        if text.is_empty() {
-            return;
-        }
-        let trimmed = text.trim().to_string();
-        if trimmed.is_empty() {
-            return;
-        }
-        if is_sensitive_command(&trimmed) {
-            return;
-        }
-        self.history.retain(|h| h != &trimmed);
-        self.history.push_front(trimmed);
-        while self.history.len() > 2000 {
-            self.history.pop_back();
-        }
+        self.history.record(text);
     }
 
     /// The text accepting the current ghost suggestion would insert:
@@ -330,28 +316,11 @@ impl Pane {
             self.suggestion = None;
             return;
         }
-        let prefix = self.line.trim_start();
-        if prefix.is_empty() {
-            self.suggestion = None;
-            return;
-        }
-        // Suggest from shell history (preloaded from HISTFILE/shell history files)
-        // plus commands executed in this pane. Matching is case-sensitive and
-        // prefix-based over the full command line, so multi-word commands
-        // (e.g. "ssh host -p 2222") can be suggested too.
-        self.suggestion = self
-            .history
-            .iter()
-            .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
-            .map(|h| h[prefix.len()..].to_string());
+        self.suggestion = self.history.suggest(&self.line);
     }
 }
 
 impl Tab {
-    fn new(pty: PtyHandle, cols: usize, rows: usize, theme: &Theme, index: usize, id: u64) -> Self {
-        Self::new_with_history(pty, cols, rows, theme, index, id, load_shell_history())
-    }
-
     fn new_with_history(
         pty: PtyHandle,
         cols: usize,
@@ -359,7 +328,7 @@ impl Tab {
         theme: &Theme,
         index: usize,
         id: u64,
-        history: VecDeque<String>,
+        history: CommandHistory,
     ) -> Self {
         let pane = Pane::new_with_history(0, pty, cols, rows, theme, history);
         Self {
@@ -429,6 +398,7 @@ pub struct GlyphApp {
     shell_command: String,
     shell_command_edit: String,
     copy_on_select: bool,
+    shell_history: CommandHistory,
     cursor_style: String,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -513,7 +483,8 @@ impl GlyphApp {
         // bar (Ajustes, terminal actions and window controls).
         #[cfg(target_os = "macos")]
         crate::macos_window::install_menu(&cc.egui_ctx);
-        let mut first = Tab::new(pty, cols, rows, &theme, 0, 0);
+        let shell_history = CommandHistory::load(cfg.command_history, load_shell_history);
+        let mut first = Tab::new_with_history(pty, cols, rows, &theme, 0, 0, shell_history.clone());
         first.panes[0].term.max_scrollback = cfg.max_scrollback;
         first.new_tab_title_pending = true;
         first.initial_cwd = first.panes[0].pty.cwd();
@@ -543,6 +514,7 @@ impl GlyphApp {
             shell_command: cfg.shell_command.clone(),
             shell_command_edit: cfg.shell_command.clone(),
             copy_on_select: cfg.copy_on_select,
+            shell_history,
             cursor_style: cfg.cursor_style.clone(),
             show_settings: false,
             settings_tab: SettingsTab::Temas,
@@ -640,6 +612,7 @@ impl GlyphApp {
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
+            command_history: self.shell_history.0.is_some(),
             cursor_style: self.cursor_style.clone(),
             window_width: state.0,
             window_height: state.1,
@@ -899,7 +872,7 @@ impl GlyphApp {
                 let index = self.tabs.len();
                 let tab_id = self.next_tab_id;
                 self.next_tab_id += 1;
-                let mut tab = Tab::new(pty, cols, rows, &self.theme, index, tab_id);
+                let mut tab = Tab::new_with_history(pty, cols, rows, &self.theme, index, tab_id, self.shell_history.clone());
                 tab.panes[0].term.max_scrollback = self.active_pane().term.max_scrollback;
                 tab.new_tab_title_pending = true;
                 tab.initial_cwd = initial_cwd.clone();
@@ -981,6 +954,7 @@ impl GlyphApp {
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
+            command_history: self.shell_history.0.is_some(),
             cursor_style: self.cursor_style.clone(),
             window_width: self.saved_window.0,
             window_height: self.saved_window.1,
@@ -4093,6 +4067,22 @@ impl GlyphApp {
         });
         ui.add_space(8.0);
 
+        settings_section(ui, "Historial de comandos", c, |ui| {
+            let mut enabled = self.shell_history.0.is_some();
+            if ui.checkbox(&mut enabled, "Habilitar historial de comandos y sugerencias").changed() {
+                self.shell_history = CommandHistory::load(enabled, load_shell_history);
+                for tab in &mut self.tabs {
+                    for pane in &mut tab.panes {
+                        pane.history = self.shell_history.clone();
+                        pane.suggestion = None;
+                    }
+                }
+                self.save_settings();
+            }
+            ui.label(RichText::new("Al desactivarlo, Glyph olvida los comandos de la sesión y deja de leer el historial de la shell. No modifica la shell ni sus archivos.").color(c.muted).size(11.5));
+        });
+        ui.add_space(8.0);
+
         settings_section(ui, "Scrollback", c, |ui| {
             ui.label(
                 RichText::new("Líneas de historial que conserva cada panel.")
@@ -4379,7 +4369,7 @@ impl GlyphApp {
         settings_section(ui, "Sugerencias inline", c, |ui| {
             ui.label(
                 RichText::new(
-                    "Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial y en los ejecutables del PATH.",
+                    "Puedes activar o desactivar las sugerencias del historial en Configuración → Historial de comandos.",
                 )
                 .color(c.text)
                 .size(11.5),
@@ -4672,12 +4662,46 @@ fn window_control_button(
     })
 }
 
-fn load_shell_history() -> VecDeque<String> {
-    static CACHE: std::sync::OnceLock<VecDeque<String>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(load_shell_history_uncached).clone()
+// None disables both importing shell history and recording new commands.
+#[derive(Clone)]
+struct CommandHistory(Option<VecDeque<String>>);
+
+impl CommandHistory {
+    fn load(enabled: bool, read: impl FnOnce() -> VecDeque<String>) -> Self {
+        Self(enabled.then(read))
+    }
+
+    fn record(&mut self, text: &str) {
+        let Some(entries) = self.0.as_mut() else { return; };
+        if text.is_empty() {
+            return;
+        }
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if is_sensitive_command(&trimmed) {
+            return;
+        }
+        entries.retain(|h| h != &trimmed);
+        entries.push_front(trimmed);
+        while entries.len() > 2000 {
+            entries.pop_back();
+        }
+    }
+
+    fn suggest(&self, line: &str) -> Option<String> {
+        let prefix = line.trim_start();
+        if prefix.is_empty() {
+            return None;
+        }
+        self.0.as_ref()?.iter()
+            .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
+            .map(|h| h[prefix.len()..].to_string())
+    }
 }
 
-fn load_shell_history_uncached() -> VecDeque<String> {
+fn load_shell_history() -> VecDeque<String> {
     let home = match std::env::var_os("HOME") {
         Some(h) => std::path::PathBuf::from(h),
         None => return VecDeque::new(),
@@ -6881,23 +6905,22 @@ mod tests {
 
     #[test]
     fn history_suggestion_uses_only_history() {
-        fn suggest_from_history(history: &[&str], line: &str) -> Option<String> {
-            let prefix = line.trim_start();
-            if prefix.is_empty() {
-                return None;
-            }
-            history
-                .iter()
-                .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
-                .map(|h| h[prefix.len()..].to_string())
-        }
+        let mut history = CommandHistory::load(true, || VecDeque::from(["git switch main".into()]));
+        history.record("git status");
+        history.record("cargo test");
+        assert_eq!(history.suggest("gi"), Some("t status".to_string()));
+        assert_eq!(history.suggest("git s"), Some("tatus".to_string()));
+        assert_eq!(history.suggest("cargo t"), Some("est".to_string()));
+        assert_eq!(history.suggest("docker"), None); // never executed
+        assert_eq!(history.suggest(""), None);
+    }
 
-        let history = vec!["git status", "git switch main", "cargo test"];
-        assert_eq!(suggest_from_history(&history, "gi"), Some("t status".to_string()));
-        assert_eq!(suggest_from_history(&history, "git s"), Some("tatus".to_string()));
-        assert_eq!(suggest_from_history(&history, "cargo t"), Some("est".to_string()));
-        assert_eq!(suggest_from_history(&history, "docker"), None); // never executed
-        assert_eq!(suggest_from_history(&history, ""), None);
+    #[test]
+    fn disabled_history_skips_files_and_session_commands() {
+        let mut history = CommandHistory::load(false, || panic!("unexpected history read"));
+        history.record("echo private");
+        assert!(history.0.is_none());
+        assert_eq!(history.clone().suggest("echo"), None);
     }
 
     #[test]
@@ -6912,6 +6935,7 @@ mod tests {
             startup_dir: "/tmp/proyectos".to_string(),
             shell_command: "/usr/bin/fish".to_string(),
             copy_on_select: true,
+            command_history: true,
             cursor_style: "bar".to_string(),
             window_width: 1024.0,
             window_height: 640.0,

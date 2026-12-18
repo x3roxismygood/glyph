@@ -21,6 +21,7 @@ pub(super) struct AppConfig {
     pub(super) startup_dir: String,
     pub(super) shell_command: String,
     pub(super) copy_on_select: bool,
+    pub(super) command_history: bool,
     pub(super) cursor_style: String,
     pub(super) window_width: f32,
     pub(super) window_height: f32,
@@ -40,6 +41,7 @@ impl Default for AppConfig {
             startup_dir: String::new(),
             shell_command: String::new(),
             copy_on_select: false,
+            command_history: true,
             cursor_style: "bar".to_string(),
             window_width: 1100.0,
             window_height: 720.0,
@@ -91,9 +93,14 @@ pub(super) fn config_path() -> Option<std::path::PathBuf> {
 }
 
 pub(super) fn load_config() -> AppConfig {
-    let mut cfg = AppConfig::default();
+    let cfg = AppConfig::default();
     let Some(path) = config_path() else { return cfg; };
     let Ok(text) = std::fs::read_to_string(path) else { return cfg; };
+    parse_config(&text)
+}
+
+fn parse_config(text: &str) -> AppConfig {
+    let mut cfg = AppConfig::default();
     // Cursor styles written by older versions always came from the old
     // "block" default. The new default is a thin bar, so migrate configs that
     // predate the marker once; an explicit choice is respected afterwards.
@@ -127,6 +134,7 @@ pub(super) fn load_config() -> AppConfig {
             "startup_dir" => cfg.startup_dir = v.trim().to_string(),
             "shell_command" => cfg.shell_command = v.trim().to_string(),
             "copy_on_select" => cfg.copy_on_select = v.trim() == "true",
+            "command_history" => cfg.command_history = v.trim() == "true",
             "cursor_style" => cfg.cursor_style = normalize_cursor_style(&v),
             "cursor_style_version" => cursor_style_versioned = true,
             "shortcuts_version" => shortcuts_versioned = v.trim() == "2",
@@ -679,14 +687,25 @@ pub(super) fn save_config(cfg: &AppConfig) {
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
     }
-    let content = format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
+    let content = config_text(cfg);
+    let _ = std::fs::write(&path, content);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+fn config_text(cfg: &AppConfig) -> String {
+    format!(
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncommand_history={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
         cfg.startup_dir,
         cfg.shell_command,
         cfg.copy_on_select,
+        cfg.command_history,
         cfg.cursor_style,
         cfg.window_width.round() as i64,
         cfg.window_height.round() as i64,
@@ -695,11 +714,15 @@ pub(super) fn save_config(cfg: &AppConfig) {
         cfg.glyph_prompt,
         cfg.prompt_style,
         cfg.shortcuts.config_lines()
-    );
-    let _ = std::fs::write(&path, content);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
+    )
+}
+
+#[test]
+fn command_history_preference_survives_restart() {
+    let mut cfg = parse_config("copy_on_select=true");
+    assert!(cfg.command_history);
+    cfg.command_history = false;
+    let loaded = parse_config(&config_text(&cfg));
+    assert!(!loaded.command_history);
+    assert!(loaded.copy_on_select);
 }
