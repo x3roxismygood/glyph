@@ -394,9 +394,8 @@ pub struct GlyphApp {
     font_size: f32,
     cell_w: f32,
     cell_h: f32,
-    /// Font size the cached cell metrics were measured with, so the layout
-    /// work in measure_cell is skipped when the size hasn't changed.
-    cell_font_size: Option<f32>,
+    /// Font size and display scale both affect pixel rounding.
+    cell_metrics_key: Option<(f32, f32)>,
     theme: Theme,
     themes: Vec<Theme>,
     startup_dir: String,
@@ -558,7 +557,7 @@ impl GlyphApp {
         }
         if let Some(fonts) = ready(&mut self.pending_fonts) {
             ctx.set_fonts(fonts);
-            self.cell_font_size = None;
+            self.cell_metrics_key = None;
             ctx.request_repaint();
         }
         if self.pending_fonts.is_some() || self.pending_history.is_some() {
@@ -598,7 +597,7 @@ impl GlyphApp {
             font_size: cfg.font_size,
             cell_w: 0.0,
             cell_h: 0.0,
-            cell_font_size: None,
+            cell_metrics_key: None,
             theme,
             themes,
             startup_dir: cfg.startup_dir.clone(),
@@ -3071,6 +3070,10 @@ impl GlyphApp {
                     col += 1;
                     continue;
                 }
+                if cell.width == 0 {
+                    col += 1;
+                    continue;
+                }
                 let color = to_color32(cell.effective_fg());
                 let mut fmt = egui::TextFormat::default();
                 fmt.font_id = font_id.clone();
@@ -3089,8 +3092,13 @@ impl GlyphApp {
                 job.append(&text_buf, 0.0, fmt.clone());
                 let start = col;
                 col += 1;
-                while col < line_len {
+                // Keep fallback fonts, combining marks and wide characters
+                // from shifting the remainder of an otherwise monospace run.
+                while cell.c.is_ascii() && cell.combining.is_none() && col < line_len {
                     let c = &line[col];
+                    if !c.c.is_ascii() || c.combining.is_some() || c.width != 1 {
+                        break;
+                    }
                     if c.effective_fg() == fg && c.italic == ital && c.underline == und {
                         text_buf.clear();
                         c.push_text(&mut text_buf);
@@ -4048,7 +4056,7 @@ impl GlyphApp {
                     self.save_settings();
                 }
                 let hint = match self.rendering {
-                    Mode::Auto => "Usa la CPU en VMware y el controlador del sistema en los demás equipos. Respeta LIBGL_ALWAYS_SOFTWARE.",
+                    Mode::Auto => "Usa la CPU en máquinas virtuales detectadas y el controlador del sistema en los demás equipos. Respeta LIBGL_ALWAYS_SOFTWARE.",
                     Mode::Hardware => "Prefiere la aceleración gráfica si el controlador la admite.",
                     Mode::Software => "Usa la CPU. Puede acelerar el arranque en máquinas virtuales.",
                 };
@@ -4506,18 +4514,17 @@ impl GlyphApp {
     }
 
     fn measure_cell(&mut self, ui: &egui::Ui) {
-        // Cell metrics only depend on the font size: skip the layout work on
-        // frames where it hasn't changed (this runs every frame).
-        if self.cell_font_size == Some(self.font_size) {
+        let key = (self.font_size, ui.ctx().pixels_per_point());
+        if self.cell_metrics_key == Some(key) {
             return;
         }
         let font_id = FontId::monospace(self.font_size);
         let galley = ui
             .painter()
-            .layout_no_wrap("M".to_string(), font_id.clone(), Color32::WHITE);
-        self.cell_w = galley.rect.width().max(1.0);
+            .layout_no_wrap("M".repeat(65), font_id, Color32::WHITE);
+        self.cell_w = grid_advance(&galley);
         self.cell_h = (galley.rect.height() + 2.0).max(1.0);
-        self.cell_font_size = Some(self.font_size);
+        self.cell_metrics_key = Some(key);
     }
 }
 
@@ -5907,6 +5914,14 @@ fn fallback_variant_penalty(path: &str) -> (usize, usize) {
     (penalty, path.len())
 }
 
+// The last glyph's bounding box can include a fractional pixel that
+// egui rounds away between glyphs. Measure the actual pen movement.
+fn grid_advance(galley: &egui::Galley) -> f32 {
+    let glyphs = &galley.rows[0].glyphs;
+    let last = glyphs.len() - 1;
+    ((glyphs[last].pos.x - glyphs[0].pos.x) / last as f32).max(1.0)
+}
+
 fn primary_fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut candidates: Vec<String> = Vec::new();
@@ -6601,6 +6616,32 @@ mod tests {
     use super::*;
     use super::config::{bash_integration, zsh_integration};
     use crate::terminal::Terminal;
+
+    #[test]
+    fn cursor_tracks_long_monospace_runs_across_scales() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(primary_fonts());
+            ctx.set_pixels_per_point(scale);
+            let _ = ctx.run(Default::default(), |ctx| {
+                let painter = ctx.debug_painter();
+                for size in [13.0, 14.0, 17.0, 23.0, 24.0] {
+                    let layout = |text| painter.layout_no_wrap(
+                        text, FontId::monospace(size), Color32::WHITE,
+                    );
+                    let width = grid_advance(&layout("M".repeat(65)));
+                    let line = layout("sudo apt install --allow-downgrades ./glyph-tdeb".repeat(4));
+                    let glyphs = &line.rows[0].glyphs;
+                    assert_eq!(glyphs.len(), 192);
+                    for (col, glyph) in glyphs.iter().enumerate() {
+                        let error = glyph.pos.x - glyphs[0].pos.x - col as f32 * width;
+                        assert!(error.abs() * ctx.pixels_per_point() <= 1.0,
+                            "scale {scale}, size {size}, col {col}, error {error}");
+                    }
+                }
+            });
+        }
+    }
 
     #[test]
     fn resize_pane_moves_nearest_matching_divider() {
