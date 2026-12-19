@@ -16,6 +16,13 @@ use anyhow::Result;
 use app::GlyphApp;
 use pty::PtyHandle;
 
+#[cfg(target_os = "linux")]
+fn load_icon() -> Option<eframe::egui::viewport::IconData> {
+    let rgba: &[u8; 128 * 128 * 4] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.rgba"));
+    Some(eframe::egui::viewport::IconData { rgba: rgba.to_vec(), width: 128, height: 128 })
+}
+
+#[cfg(not(target_os = "linux"))]
 fn load_icon() -> Option<eframe::egui::viewport::IconData> {
     let bytes = include_bytes!("../assets/logo.png");
     let image = image::load_from_memory(bytes).ok()?.into_rgba8();
@@ -110,9 +117,20 @@ fn print_help() {
     println!("      --cwd DIR  {}", tr(Msg::CliHelpCwd));
 }
 
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn timing(stage: &str) {
+    if let Some(start) = START.get() {
+        eprintln!("Glyph +{:.1} ms  {stage}", start.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 fn main() -> Result<()> {
+    if std::env::var_os("GLYPH_TIMING").is_some() {
+        let _ = START.set(std::time::Instant::now());
+    }
     env_logger::init();
-    i18n::set_language(app::initial_language());
+    let startup = app::Startup::new();
 
     // Handle CLI flags before spawning any PTY or GUI, so the binary stays
     // scriptable and testable (e.g. `brew test`).
@@ -159,7 +177,7 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     crate::macos_window::set_dock_icon();
 
-    let (configured_shell, configured_cwd) = app::initial_spawn_params();
+    let (configured_shell, configured_cwd) = startup.spawn_params();
     let mut cwd = cli_cwd
         .as_ref()
         .map(|path| path_string(path))
@@ -187,15 +205,25 @@ fn main() -> Result<()> {
         }
     }
 
+    timing("config loaded");
+    #[cfg(target_os = "linux")]
+    let pty_worker = std::thread::Builder::new().name("glyph-pty".into()).spawn(move || {
+        let pty = spawn_pty(configured_shell, cwd, cols, rows, script)?;
+        timing("PTY opened");
+        Ok::<_, anyhow::Error>(pty)
+    })?;
+    #[cfg(not(target_os = "linux"))]
     let pty = spawn_pty(configured_shell, cwd, cols, rows, script)?;
 
     #[cfg(target_os = "macos")]
     crate::macos_window::register_open_urls_handler();
 
+    // Overlap disk reads and font decompression with window/GL initialization.
+    let startup = startup.prepare();
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Glyph Terminal")
         .with_app_id("glyph-terminal")
-        .with_inner_size([1100.0, 720.0])
+        .with_inner_size(startup.initial_size())
         .with_min_inner_size([500.0, 300.0])
         // Accept OS file drops (e.g. dragging a file into the terminal inserts
         // its path). Required on Windows and harmless on other platforms.
@@ -230,12 +258,19 @@ fn main() -> Result<()> {
         ..Default::default()
     };
 
+    timing("starting graphics");
     eframe::run_native(
         "Glyph Terminal",
         options,
         Box::new(move |cc| {
+            timing("graphics initialized");
+            #[cfg(target_os = "linux")]
+            let pty = pty_worker.join()
+                .map_err(|_| std::io::Error::other("PTY worker panicked"))?
+                .map_err(|err| err.into_boxed_dyn_error())?;
             Ok(Box::new(GlyphApp::new(
                 cc,
+                startup,
                 pty,
                 cols as usize,
                 rows as usize,

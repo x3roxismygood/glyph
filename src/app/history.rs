@@ -5,6 +5,17 @@
 
 use std::collections::VecDeque;
 
+fn history_tail(mut reader: impl std::io::Read + std::io::Seek) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::{Read, SeekFrom};
+    const LIMIT: u64 = 256 * 1024;
+    let len = reader.seek(SeekFrom::End(0))?;
+    let start = len.saturating_sub(LIMIT);
+    reader.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    reader.take(LIMIT).read_to_end(&mut bytes)?;
+    Ok((bytes, start > 0))
+}
+
 pub(super) fn load_shell_history() -> VecDeque<String> {
     static CACHE: std::sync::OnceLock<VecDeque<String>> = std::sync::OnceLock::new();
     CACHE.get_or_init(load_shell_history_uncached).clone()
@@ -55,36 +66,26 @@ pub(super) fn load_shell_history_uncached() -> VecDeque<String> {
         if !seen_paths.insert(key) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else { continue; };
-        let start = bytes.len().saturating_sub(256 * 1024);
-        let text = String::from_utf8_lossy(&bytes[start..]);
-        let text = if start > 0 {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok((bytes, truncated)) = std::fs::File::open(&path).and_then(history_tail) else { continue; };
+        let text = String::from_utf8_lossy(&bytes);
+        let text = if truncated {
             text.split_once('\n').map(|(_, rest)| rest).unwrap_or(&text)
         } else {
             &text
         };
         let fmt = detect_history_format(text, fmt);
 
-        let mut file_cmds: Vec<String> = Vec::new();
-        for cmd in parse_history_text(text, fmt) {
+        // A single set handles duplicates both within and across history files.
+        for cmd in parse_history_text(text, fmt).into_iter().rev() {
             let trimmed = cmd.trim();
             if trimmed.is_empty() || trimmed.contains('\n') || is_sensitive_command(trimmed) {
                 continue;
             }
-            file_cmds.push(trimmed.to_string());
-        }
-        // Dedup within file keeping the last (most recent) occurrence.
-        let mut seen_in_file: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut file_newest_first: Vec<String> = Vec::new();
-        for cmd in file_cmds.into_iter().rev() {
-            if seen_in_file.insert(cmd.clone()) {
-                file_newest_first.push(cmd);
-            }
-        }
-
-        for cmd in file_newest_first {
-            if seen_cmds.insert(cmd.clone()) {
-                merged_newest_first.push(cmd);
+            if seen_cmds.insert(trimmed.to_owned()) {
+                merged_newest_first.push(trimmed.to_owned());
                 if merged_newest_first.len() >= 2000 {
                     return VecDeque::from(merged_newest_first);
                 }
@@ -287,6 +288,19 @@ mod tests {
         let parsed = parse_history_text(plain, "plain");
         assert_eq!(parsed[1], "ssh pinguino@servidor.cogny.es -p 2222");
     }
+    #[test]
+
+    fn history_reads_only_the_requested_tail() {
+        use std::io::Cursor;
+        let mut data = vec![b'a'; 256 * 1024];
+        assert_eq!(history_tail(Cursor::new(&data)).unwrap(), (data.clone(), false));
+        data.extend_from_slice(b"\nlast command\n");
+        let (tail, truncated) = history_tail(Cursor::new(&data)).unwrap();
+        assert!(truncated);
+        assert_eq!(tail, &data[data.len() - 256 * 1024..]);
+        assert_eq!(history_tail(Cursor::new(b"")).unwrap(), (vec![], false));
+    }
+
     #[test]
     fn history_suggestion_uses_only_history() {
         fn suggest_from_history(history: &[&str], line: &str) -> Option<String> {
