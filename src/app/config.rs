@@ -21,6 +21,7 @@ pub(super) struct AppConfig {
     pub(super) startup_dir: String,
     pub(super) shell_command: String,
     pub(super) copy_on_select: bool,
+    pub(super) rendering: crate::rendering::Mode,
     pub(super) cursor_style: String,
     pub(super) window_width: f32,
     pub(super) window_height: f32,
@@ -40,6 +41,7 @@ impl Default for AppConfig {
             startup_dir: String::new(),
             shell_command: String::new(),
             copy_on_select: false,
+            rendering: crate::rendering::Mode::Auto,
             cursor_style: "bar".to_string(),
             window_width: 1100.0,
             window_height: 720.0,
@@ -56,6 +58,8 @@ impl Default for AppConfig {
 /// Shell and working directory for the first terminal, from saved config.
 pub fn initial_spawn_params() -> (Option<String>, Option<String>) {
     let cfg = load_config();
+    #[cfg(target_os = "linux")]
+    crate::rendering::configure(cfg.rendering);
     let shell = if cfg.shell_command.trim().is_empty() {
         None
     } else {
@@ -126,6 +130,7 @@ pub(super) fn load_config() -> AppConfig {
             "max_scrollback" => if let Ok(v) = v.trim().parse::<usize>() { cfg.max_scrollback = v.clamp(500, 100_000); },
             "startup_dir" => cfg.startup_dir = v.trim().to_string(),
             "shell_command" => cfg.shell_command = v.trim().to_string(),
+            "rendering" => cfg.rendering = crate::rendering::Mode::parse(&v),
             "copy_on_select" => cfg.copy_on_select = v.trim() == "true",
             "cursor_style" => cfg.cursor_style = normalize_cursor_style(&v),
             "cursor_style_version" => cursor_style_versioned = true,
@@ -680,13 +685,14 @@ pub(super) fn save_config(cfg: &AppConfig) {
         }
     }
     let content = format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\nrendering={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
         cfg.startup_dir,
         cfg.shell_command,
         cfg.copy_on_select,
+        cfg.rendering.key(),
         cfg.cursor_style,
         cfg.window_width.round() as i64,
         cfg.window_height.round() as i64,

@@ -429,6 +429,7 @@ pub struct GlyphApp {
     shell_command: String,
     shell_command_edit: String,
     copy_on_select: bool,
+    rendering: crate::rendering::Mode,
     cursor_style: String,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -543,6 +544,7 @@ impl GlyphApp {
             shell_command: cfg.shell_command.clone(),
             shell_command_edit: cfg.shell_command.clone(),
             copy_on_select: cfg.copy_on_select,
+            rendering: cfg.rendering,
             cursor_style: cfg.cursor_style.clone(),
             show_settings: false,
             settings_tab: SettingsTab::Temas,
@@ -640,6 +642,7 @@ impl GlyphApp {
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
+            rendering: self.rendering,
             cursor_style: self.cursor_style.clone(),
             window_width: state.0,
             window_height: state.1,
@@ -981,6 +984,7 @@ impl GlyphApp {
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
+            rendering: self.rendering,
             cursor_style: self.cursor_style.clone(),
             window_width: self.saved_window.0,
             window_height: self.saved_window.1,
@@ -3988,6 +3992,33 @@ impl GlyphApp {
         );
         ui.add_space(10.0);
 
+        #[cfg(target_os = "linux")]
+        {
+            use crate::rendering::Mode;
+            settings_section(ui, "Renderizado", c, |ui| {
+                let previous = self.rendering;
+                egui::ComboBox::from_id_salt("linux_rendering")
+                    .width(210.0)
+                    .selected_text(previous.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [Mode::Auto, Mode::Hardware, Mode::Software] {
+                            ui.selectable_value(&mut self.rendering, mode, mode.label());
+                        }
+                    });
+                if previous != self.rendering {
+                    self.save_settings();
+                }
+                let hint = match self.rendering {
+                    Mode::Auto => "Usa la CPU en VMware y el controlador del sistema en los demás equipos. Respeta LIBGL_ALWAYS_SOFTWARE.",
+                    Mode::Hardware => "Prefiere la aceleración gráfica si el controlador la admite.",
+                    Mode::Software => "Usa la CPU. Puede acelerar el arranque en máquinas virtuales.",
+                };
+                ui.label(RichText::new(hint).color(c.muted).size(11.5));
+                ui.label(RichText::new("El cambio se aplica al volver a abrir Glyph.").color(c.text).size(11.5));
+            });
+            ui.add_space(8.0);
+        }
+
         settings_section(ui, "Directorio inicial", c, |ui| {
             ui.label(
                 RichText::new(
@@ -5321,7 +5352,7 @@ fn read_clipboard_text() -> Option<String> {
             ("xsel", &["--clipboard", "--output"]),
         ];
         for (cmd, args) in candidates {
-            if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+            if let Ok(out) = crate::rendering::helper(cmd).args(args).output() {
                 if out.status.success() {
                     let text = String::from_utf8_lossy(&out.stdout).to_string();
                     if !text.is_empty() {
@@ -6912,6 +6943,7 @@ mod tests {
             startup_dir: "/tmp/proyectos".to_string(),
             shell_command: "/usr/bin/fish".to_string(),
             copy_on_select: true,
+            rendering: crate::rendering::Mode::Auto,
             cursor_style: "bar".to_string(),
             window_width: 1024.0,
             window_height: 640.0,
