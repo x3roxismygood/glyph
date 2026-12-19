@@ -59,7 +59,7 @@ pub fn open_external_url(url: &str) {
         // Use absolute path to xdg-open to prevent PATH hijacking
         let xdg_open = "/usr/bin/xdg-open";
         if std::path::Path::new(xdg_open).exists() {
-            let _ = std::process::Command::new(xdg_open).arg(url).spawn();
+            let _ = crate::rendering::helper(xdg_open).arg(url).spawn();
         }
     }
     #[cfg(target_os = "macos")]
