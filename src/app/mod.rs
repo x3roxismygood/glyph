@@ -2909,6 +2909,7 @@ impl GlyphApp {
                         || pane.sel_start != pane.sel_end;
                     if moved {
                         let can_scroll = pane.term.alt_screen.is_none();
+                        let offset_before = pane.term.scroll_offset;
                         if can_scroll && pos.y < top_edge && pane.term.scroll_offset < pane.term.scrollback.len() {
                             let dist = (top_edge - pos.y).max(0.0);
                             let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
@@ -2924,10 +2925,10 @@ impl GlyphApp {
                         let cell = pos_to_cell(clamped_pos, origin, cell_w, cell_h, cols, rows);
                         pane.sel_end = Some(cell.in_buffer(&pane.term));
 
-                        if outside_vertically {
-                            // Keep repainting while the pointer is held outside the grid
-                            // so scrolling continues even without pointer movement.
-                            ui.ctx().request_repaint();
+                        // Only animate while the selection is actually scrolling.
+                        // Pointer movement will wake egui again at either boundary.
+                        if pane.term.scroll_offset != offset_before {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                         }
                     }
                 }
