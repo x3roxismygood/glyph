@@ -47,8 +47,7 @@ impl Default for AppConfig {
 
 
 /// Shell and working directory for the first terminal, from saved config.
-pub fn initial_spawn_params() -> (Option<String>, Option<String>) {
-    let cfg = load_config();
+pub(super) fn initial_spawn_params(cfg: &AppConfig) -> (Option<String>, Option<String>) {
     let shell = if cfg.shell_command.trim().is_empty() {
         None
     } else {

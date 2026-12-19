@@ -41,6 +41,7 @@ objc2-foundation = { version = "0.2.2", default-features = false, features = [
 ] }
 
 [build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Not target-gated: the build script references the crate unconditionally
 # (the runtime CARGO_CFG_TARGET_OS gate skips it on non-Windows targets),
 # and winresource supports building on Linux/macOS hosts for cross-compiles.
