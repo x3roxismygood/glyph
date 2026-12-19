@@ -453,6 +453,22 @@ impl GlyphApp {
         });
         ui.add_space(8.0);
 
+        settings_section(ui, tr(Msg::CommandHistoryTitle), c, |ui| {
+            let mut enabled = self.shell_history.0.is_some();
+            if ui.checkbox(&mut enabled, tr(Msg::CommandHistoryToggle)).changed() {
+                self.shell_history = super::history::CommandHistory::load(enabled, super::history::load_shell_history);
+                for tab in &mut self.tabs {
+                    for pane in &mut tab.panes {
+                        pane.history = self.shell_history.clone();
+                        pane.suggestion = None;
+                    }
+                }
+                self.save_settings();
+            }
+            ui.label(RichText::new(tr(Msg::CommandHistoryHint)).color(c.muted).size(11.5));
+        });
+        ui.add_space(8.0);
+
         settings_section(ui, tr(Msg::ScrollbackSection), c, |ui| {
             ui.label(RichText::new(tr(Msg::ScrollbackDesc)).color(c.muted).size(11.5));
             ui.add_space(4.0);

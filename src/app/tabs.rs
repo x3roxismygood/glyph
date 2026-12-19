@@ -193,7 +193,7 @@ impl GlyphApp {
                 let index = self.tabs.len();
                 let tab_id = self.next_tab_id;
                 self.next_tab_id += 1;
-                let mut tab = Tab::new(pty, cols, rows, &self.theme, index, tab_id);
+                let mut tab = Tab::new_with_history(pty, cols, rows, &self.theme, index, tab_id, self.shell_history.clone());
                 tab.panes[0].term.max_scrollback = self.active_pane().term.max_scrollback;
                 tab.new_tab_title_pending = true;
                 tab.initial_cwd = initial_cwd.clone();
