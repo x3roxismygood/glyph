@@ -16,6 +16,13 @@ pub(super) struct CellPos {
     pub(super) col: usize,
 }
 
+impl CellPos {
+    // Mouse events are viewport-relative. Store both endpoints in buffer space.
+    pub(super) fn in_buffer(self, term: &Terminal) -> Self {
+        Self { row: term.viewport_top() + self.row, ..self }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PaneOut {
     pub(super) focus: bool,
