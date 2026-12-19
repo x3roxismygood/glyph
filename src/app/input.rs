@@ -287,10 +287,10 @@ impl GlyphApp {
                 return false;
             }
             let (s, e) = normalize_selection(ss, se);
-            if s.row != e.row || pane.term.cursor.row != s.row {
+            if s.row != e.row || pane.term.live_top() + pane.term.cursor.row != s.row {
                 return false;
             }
-            let line = &pane.term.screen[s.row];
+            let line = &pane.term.screen[pane.term.cursor.row];
             selection_deletion_payload(
                 line,
                 pane.term.cursor.col,

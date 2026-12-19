@@ -46,6 +46,8 @@ pub struct Terminal {
     pub rows: usize,
     pub screen: Vec<Vec<Cell>>,
     pub scrollback: VecDeque<Vec<Cell>>,
+    // Stable row IDs keep selections anchored when the deque evicts old lines.
+    first_row: usize,
     pub max_scrollback: usize,
     pub cursor: Cursor,
     pub title: String,
@@ -112,6 +114,7 @@ impl Terminal {
             rows,
             screen: vec![vec![Cell::default(); cols]; rows],
             scrollback: VecDeque::new(),
+            first_row: 0,
             max_scrollback: 5000,
             cursor: Cursor::default(),
             title: "Glyph Terminal".to_string(),
@@ -308,11 +311,20 @@ impl Terminal {
         self.cwd.clone()
     }
 
-    /// Zero-clone variant of `visible_lines` for the hot render path.
-    /// `None` means a blank row (nothing to paint). Avoids copying the whole
-    /// visible grid every frame.
-    pub fn visible_lines_ref(&self) -> Vec<(Option<&[Cell]>, bool)> {
-        let (active_screen, active_cursor_row) = if self.sync_active() {
+    pub fn live_top(&self) -> usize {
+        self.first_row + self.scrollback.len()
+    }
+
+    pub fn viewport_top(&self) -> usize {
+        self.live_top() - self.scroll_offset.min(self.scrollback.len())
+    }
+
+    fn invalidate_rows(&mut self) {
+        self.first_row = self.live_top() + self.rows;
+    }
+
+    fn displayed_screen(&self) -> (&[Vec<Cell>], usize) {
+        if self.sync_active() {
             if let Some((ref snap, ref cur, _, _)) = self.sync_snapshot {
                 (&snap[..], cur.row)
             } else {
@@ -320,25 +332,30 @@ impl Terminal {
             }
         } else {
             (&self.screen[..], self.cursor.row)
-        };
+        }
+    }
 
+    pub fn buffer_line(&self, row: usize) -> Option<&[Cell]> {
+        self.line_at(row, self.displayed_screen().0)
+    }
+
+    fn line_at<'a>(&'a self, row: usize, screen: &'a [Vec<Cell>]) -> Option<&'a [Cell]> {
+        if row < self.live_top() {
+            self.scrollback.get(row.checked_sub(self.first_row)?).map(Vec::as_slice)
+        } else {
+            screen.get(row - self.live_top()).map(Vec::as_slice)
+        }
+    }
+
+    /// Zero-clone variant of `visible_lines` for the hot render path.
+    /// `None` means a blank row (nothing to paint). Avoids copying the whole
+    /// visible grid every frame.
+    pub fn visible_lines_ref(&self) -> Vec<(Option<&[Cell]>, bool)> {
+        let (active_screen, active_cursor_row) = self.displayed_screen();
+        let top = self.viewport_top();
         let mut out = Vec::with_capacity(self.rows);
-        let total_scrollback = self.scrollback.len();
         for i in 0..self.rows {
-            let line: Option<&[Cell]> = if self.scroll_offset > 0 {
-                let global = (total_scrollback + i) as isize - self.scroll_offset as isize;
-                if global < 0 {
-                    None
-                } else if (global as usize) < total_scrollback {
-                    Some(self.scrollback[global as usize].as_slice())
-                } else {
-                    active_screen
-                        .get((global as usize) - total_scrollback)
-                        .map(|l| l.as_slice())
-                }
-            } else {
-                active_screen.get(i).map(|l| l.as_slice())
-            };
+            let line = self.line_at(top + i, active_screen);
             let is_cursor = self.scroll_offset == 0 && i == active_cursor_row;
             out.push((line, is_cursor));
         }

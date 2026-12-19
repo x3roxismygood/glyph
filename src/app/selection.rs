@@ -270,19 +270,9 @@ pub(super) fn normalize_selection(a: CellPos, b: CellPos) -> (CellPos, CellPos) 
 
 pub(super) fn selected_text(term: &Terminal, start: CellPos, end: CellPos) -> String {
     let (start, end) = normalize_selection(start, end);
-    // Zero-clone view of the visible grid: extraction runs on every
-    // drag-stop (and on every double-click with "copy on select"), so
-    // cloning the whole visible grid per call was wasted work.
-    let lines = term.visible_lines_ref();
     let mut out = String::new();
-    let last_row = end.row.min(lines.len().saturating_sub(1));
-    for (row, entry) in lines
-        .iter()
-        .enumerate()
-        .take(last_row + 1)
-        .skip(start.row)
-    {
-        let Some(line) = entry.0 else { continue };
+    for row in start.row..=end.row {
+        let Some(line) = term.buffer_line(row) else { return String::new() };
         let c0 = if row == start.row { start.col } else { 0 };
         let c1 = if row == end.row {
             end.col.min(line.len().saturating_sub(1))
@@ -427,6 +417,33 @@ mod tests {
         let (s, e) = normalize_selection(a, b);
         assert_eq!(s, b);
         assert_eq!(e, a);
+    }
+
+    #[test]
+    fn drag_across_viewports_copies_in_both_directions() {
+        let mut t = Terminal::new(10, 4);
+        let expected = (1..=500).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        t.advance_bytes(expected.replace('\n', "\r\n").as_bytes());
+        t.scroll_view_up(500);
+        let first = CellPos { row: 0, col: 0 }.in_buffer(&t);
+        t.scroll_view_down(500);
+        let last = CellPos { row: 3, col: 2 }.in_buffer(&t);
+        assert_eq!(selected_text(&t, first, last), expected);
+        t.scroll_view_up(200);
+        assert_eq!(selected_text(&t, last, first), expected);
+    }
+
+    #[test]
+    fn selection_survives_eviction_of_earlier_lines() {
+        let mut t = Terminal::new(10, 2);
+        t.max_scrollback = 2;
+        t.advance_bytes(b"one\r\ntwo\r\nthree\r\nfour");
+        let a = CellPos { row: 0, col: 1 }.in_buffer(&t);
+        let b = CellPos { row: 1, col: 2 }.in_buffer(&t);
+        t.advance_bytes(b"\r\nfive");
+        assert_eq!(selected_text(&t, a, b), "hree\nfou");
+        t.clear();
+        assert_eq!(selected_text(&t, a, b), "");
     }
 
     #[test]

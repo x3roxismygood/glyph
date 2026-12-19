@@ -370,6 +370,12 @@ impl GlyphApp {
                                 pane.line.clear();
                             }
                             pane.term.advance_bytes(&chunk);
+                            if [pane.sel_start, pane.sel_end].into_iter().flatten()
+                                .any(|pos| pane.term.buffer_line(pos.row).is_none())
+                            {
+                                pane.sel_start = None;
+                                pane.sel_end = None;
+                            }
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
