@@ -44,7 +44,7 @@ use config::{load_config, save_config, AppConfig};
 use settings::SettingsTab;
 use eframe::egui::{self, Color32, RichText};
 use fonts::setup_fonts;
-use history::looks_like_password_prompt;
+use history::{looks_like_password_prompt, CommandHistory, load_shell_history};
 use panes::{Pane, Tab};
 use std::collections::HashMap;
 use style::{setup_style, TEXT};
@@ -67,6 +67,7 @@ pub struct GlyphApp {
     shell_command: String,
     shell_command_edit: String,
     copy_on_select: bool,
+    shell_history: CommandHistory,
     cursor_style: String,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -153,7 +154,8 @@ impl GlyphApp {
         // bar (Ajustes, terminal actions and window controls).
         #[cfg(target_os = "macos")]
         crate::macos_window::install_menu(&cc.egui_ctx);
-        let mut first = Tab::new(pty, cols, rows, &theme, 0, 0);
+        let shell_history = CommandHistory::load(cfg.command_history, load_shell_history);
+        let mut first = Tab::new_with_history(pty, cols, rows, &theme, 0, 0, shell_history.clone());
         first.panes[0].term.max_scrollback = cfg.max_scrollback;
         first.new_tab_title_pending = true;
         first.initial_cwd = first.panes[0].pty.cwd();
@@ -184,6 +186,7 @@ impl GlyphApp {
             shell_command: cfg.shell_command.clone(),
             shell_command_edit: cfg.shell_command.clone(),
             copy_on_select: cfg.copy_on_select,
+            shell_history,
             cursor_style: cfg.cursor_style.clone(),
             show_settings: false,
             settings_tab: SettingsTab::Temas,
@@ -300,6 +303,7 @@ impl GlyphApp {
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
+            command_history: self.shell_history.0.is_some(),
             cursor_style: self.cursor_style.clone(),
             window_width: state.0,
             window_height: state.1,
@@ -334,6 +338,7 @@ impl GlyphApp {
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
+            command_history: self.shell_history.0.is_some(),
             cursor_style: self.cursor_style.clone(),
             window_width: self.saved_window.0,
             window_height: self.saved_window.1,

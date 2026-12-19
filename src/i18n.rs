@@ -205,6 +205,9 @@ pub enum Msg {
     ShellExampleWin,
     ShellExampleUnix,
     SelectionSectionTitle,
+    CommandHistoryTitle,
+    CommandHistoryToggle,
+    CommandHistoryHint,
     CopyOnSelectCheckbox,
     ScrollbackSection,
     ScrollbackDesc,
@@ -493,6 +496,9 @@ fn es(key: Msg) -> &'static str {
         Msg::ShellExampleWin => "Opcional · ej: pwsh.exe",
         Msg::ShellExampleUnix => "Opcional · ej: /usr/bin/fish",
         Msg::SelectionSectionTitle => "Selección",
+        Msg::CommandHistoryTitle => "Historial de comandos",
+        Msg::CommandHistoryToggle => "Desactivar historial",
+        Msg::CommandHistoryHint => "Al marcar esta casilla, Glyph borra su historial de sesión y deja de registrar comandos y mostrar sugerencias. El historial de la shell se mantiene intacto.",
         Msg::CopyOnSelectCheckbox => "Copiar automáticamente al seleccionar",
         Msg::ScrollbackSection => "Scrollback",
         Msg::ScrollbackDesc => {
@@ -553,7 +559,7 @@ fn es(key: Msg) -> &'static str {
         Msg::HelpMouseZoomDesc => "Zoom de fuente",
         Msg::HelpSuggestionsSection => "Sugerencias inline",
         Msg::HelpSuggestionsBody => {
-            "Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial de comandos (el de tu shell y el ejecutado en este panel)."
+            "Si el historial de Glyph está activo, las sugerencias se basan en los comandos de la shell y del panel actual."
         }
         Msg::HelpSuggestionsAccept => {
             "Pulsa Tab o → para aceptar la sugerencia (Ctrl+→ acepta solo una palabra), o sigue escribiendo para ignorarla."
@@ -773,6 +779,9 @@ fn en(key: Msg) -> &'static str {
         Msg::ShellExampleWin => "Optional · e.g. pwsh.exe",
         Msg::ShellExampleUnix => "Optional · e.g. /usr/bin/fish",
         Msg::SelectionSectionTitle => "Selection",
+        Msg::CommandHistoryTitle => "Command history",
+        Msg::CommandHistoryToggle => "Disable history",
+        Msg::CommandHistoryHint => "Checking this box clears Glyph’s session history and stops recording commands and showing suggestions. Shell history is unaffected.",
         Msg::CopyOnSelectCheckbox => "Automatically copy on selection",
         Msg::ScrollbackSection => "Scrollback",
         Msg::ScrollbackDesc => {
@@ -833,7 +842,7 @@ fn en(key: Msg) -> &'static str {
         Msg::HelpMouseZoomDesc => "Font zoom",
         Msg::HelpSuggestionsSection => "Inline suggestions",
         Msg::HelpSuggestionsBody => {
-            "As you type, Glyph suggests the rest of the command based on your command history (your shell's and this pane's)."
+            "When Glyph history is enabled, suggestions use commands from your shell and the current pane."
         }
         Msg::HelpSuggestionsAccept => {
             "Press Tab or → to accept the suggestion (Ctrl+→ accepts one word only), or keep typing to ignore it."
