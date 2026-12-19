@@ -404,6 +404,7 @@ pub struct GlyphApp {
     shell_command: String,
     shell_command_edit: String,
     copy_on_select: bool,
+    rendering: crate::rendering::Mode,
     shell_history: CommandHistory,
     pending_history: Option<std::sync::mpsc::Receiver<CommandHistory>>,
     pending_fonts: Option<std::sync::mpsc::Receiver<FontDefinitions>>,
@@ -510,7 +511,10 @@ fn background<T: Send + 'static>(name: &str, load: impl FnOnce() -> T + Send + '
 
 impl Startup {
     pub(crate) fn new() -> Self {
-        Self { config: load_config(), fonts: None, history: None }
+        let config = load_config();
+        #[cfg(target_os = "linux")]
+        crate::rendering::configure(config.rendering);
+        Self { config, fonts: None, history: None }
     }
 
     pub(crate) fn spawn_params(&self) -> (Option<String>, Option<String>) {
@@ -602,6 +606,7 @@ impl GlyphApp {
             shell_command: cfg.shell_command.clone(),
             shell_command_edit: cfg.shell_command.clone(),
             copy_on_select: cfg.copy_on_select,
+            rendering: cfg.rendering,
             shell_history,
             pending_history: startup.history,
             pending_fonts: startup.fonts,
@@ -702,6 +707,7 @@ impl GlyphApp {
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
+            rendering: self.rendering,
             command_history: self.shell_history.0.is_some(),
             cursor_style: self.cursor_style.clone(),
             window_width: state.0,
@@ -1044,6 +1050,7 @@ impl GlyphApp {
             startup_dir: self.startup_dir.clone(),
             shell_command: self.shell_command.clone(),
             copy_on_select: self.copy_on_select,
+            rendering: self.rendering,
             command_history: self.shell_history.0.is_some(),
             cursor_style: self.cursor_style.clone(),
             window_width: self.saved_window.0,
@@ -4023,6 +4030,33 @@ impl GlyphApp {
         );
         ui.add_space(10.0);
 
+        #[cfg(target_os = "linux")]
+        {
+            use crate::rendering::Mode;
+            settings_section(ui, "Renderizado", c, |ui| {
+                let previous = self.rendering;
+                egui::ComboBox::from_id_salt("linux_rendering")
+                    .width(210.0)
+                    .selected_text(previous.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [Mode::Auto, Mode::Hardware, Mode::Software] {
+                            ui.selectable_value(&mut self.rendering, mode, mode.label());
+                        }
+                    });
+                if previous != self.rendering {
+                    self.save_settings();
+                }
+                let hint = match self.rendering {
+                    Mode::Auto => "Usa la CPU en VMware y el controlador del sistema en los demás equipos. Respeta LIBGL_ALWAYS_SOFTWARE.",
+                    Mode::Hardware => "Prefiere la aceleración gráfica si el controlador la admite.",
+                    Mode::Software => "Usa la CPU. Puede acelerar el arranque en máquinas virtuales.",
+                };
+                ui.label(RichText::new(hint).color(c.muted).size(11.5));
+                ui.label(RichText::new("El cambio se aplica al volver a abrir Glyph.").color(c.text).size(11.5));
+            });
+            ui.add_space(8.0);
+        }
+
         settings_section(ui, "Directorio inicial", c, |ui| {
             ui.label(
                 RichText::new(
@@ -5420,7 +5454,7 @@ fn read_clipboard_text() -> Option<String> {
             ("xsel", &["--clipboard", "--output"]),
         ];
         for (cmd, args) in candidates {
-            if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+            if let Ok(out) = crate::rendering::helper(cmd).args(args).output() {
                 if out.status.success() {
                     let text = String::from_utf8_lossy(&out.stdout).to_string();
                     if !text.is_empty() {
@@ -7068,6 +7102,7 @@ mod tests {
             startup_dir: "/tmp/proyectos".to_string(),
             shell_command: "/usr/bin/fish".to_string(),
             copy_on_select: true,
+            rendering: crate::rendering::Mode::Auto,
             command_history: true,
             cursor_style: "bar".to_string(),
             window_width: 1024.0,

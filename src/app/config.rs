@@ -21,6 +21,7 @@ pub(super) struct AppConfig {
     pub(super) startup_dir: String,
     pub(super) shell_command: String,
     pub(super) copy_on_select: bool,
+    pub(super) rendering: crate::rendering::Mode,
     pub(super) command_history: bool,
     pub(super) cursor_style: String,
     pub(super) window_width: f32,
@@ -41,6 +42,7 @@ impl Default for AppConfig {
             startup_dir: String::new(),
             shell_command: String::new(),
             copy_on_select: false,
+            rendering: crate::rendering::Mode::Auto,
             command_history: true,
             cursor_style: "bar".to_string(),
             window_width: 1100.0,
@@ -132,6 +134,7 @@ fn parse_config(text: &str) -> AppConfig {
             "max_scrollback" => if let Ok(v) = v.trim().parse::<usize>() { cfg.max_scrollback = v.clamp(500, 100_000); },
             "startup_dir" => cfg.startup_dir = v.trim().to_string(),
             "shell_command" => cfg.shell_command = v.trim().to_string(),
+            "rendering" => cfg.rendering = crate::rendering::Mode::parse(&v),
             "copy_on_select" => cfg.copy_on_select = v.trim() == "true",
             "command_history" => cfg.command_history = v.trim() == "true",
             "cursor_style" => cfg.cursor_style = normalize_cursor_style(&v),
@@ -697,13 +700,14 @@ pub(super) fn save_config(cfg: &AppConfig) {
 
 fn config_text(cfg: &AppConfig) -> String {
     format!(
-        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncommand_history={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
+        "font_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\nrendering={}\ncommand_history={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
         cfg.startup_dir,
         cfg.shell_command,
         cfg.copy_on_select,
+        cfg.rendering.key(),
         cfg.command_history,
         cfg.cursor_style,
         cfg.window_width.round() as i64,
@@ -721,7 +725,9 @@ fn command_history_preference_survives_restart() {
     let mut cfg = parse_config("copy_on_select=true");
     assert!(cfg.command_history);
     cfg.command_history = false;
+    cfg.rendering = crate::rendering::Mode::Software;
     let loaded = parse_config(&config_text(&cfg));
     assert!(!loaded.command_history);
+    assert_eq!(loaded.rendering, crate::rendering::Mode::Software);
     assert!(loaded.copy_on_select);
 }
