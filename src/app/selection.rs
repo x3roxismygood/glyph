@@ -353,7 +353,7 @@ pub(super) fn read_clipboard_text() -> Option<String> {
             ("xsel", &["--clipboard", "--output"]),
         ];
         for (cmd, args) in candidates {
-            if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+            if let Ok(out) = crate::rendering::helper(cmd).args(args).output() {
                 if out.status.success() {
                     let text = String::from_utf8_lossy(&out.stdout).to_string();
                     if !text.is_empty() {

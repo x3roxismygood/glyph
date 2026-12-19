@@ -1,0 +1,48 @@
+name: Check isolated Glyph changes
+on:
+  push:
+    branches: ['verify/pr-*']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Install Linux dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends build-essential pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev libxkbcommon-dev fonts-dejavu-core xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0 libx11-xcb1 libxcb-xfixes0 libxcb-render0 libxcb-shape0 libxcb-randr0 libxcb-xinput0 libxcb-xkb1 libxinerama1 libxcursor1 libxrandr2 libxi6 libgl1 libegl1 libegl-mesa0
+          rustup component add clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-bookworm
+          save-if: false
+      - run: cargo test --locked
+      - name: Compare Clippy diagnostics with the upstream parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          mkdir /tmp/baseline
+          git archive HEAD^ | tar -x -C /tmp/baseline
+          export CARGO_TARGET_DIR="$PWD/target"
+          diagnostics() {
+            cargo clippy --locked --manifest-path "$1/Cargo.toml" --message-format short 2>&1 | tee /dev/stderr | sed -nE 's#^.*(src/[^:]+):[0-9]+:[0-9]+: warning: #\1 #p' | sort
+          }
+          touch /tmp/baseline/src/main.rs
+          diagnostics /tmp/baseline > /tmp/before
+          touch src/main.rs
+          diagnostics "$PWD" > /tmp/after
+          comm -13 /tmp/before /tmp/after | tee /tmp/new
+          test ! -s /tmp/new
+      - run: cargo check --locked --target x86_64-unknown-linux-gnu
+      - run: cargo build --locked --release
+      - name: Launch under X11
+        run: |
+          export XDG_CONFIG_HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) SHELL=/bin/bash GLYPH_TIMING=1
+          xvfb-run -a bash -ec 'target/release/glyph-terminal & pid=$!; sleep 4; kill -0 "$pid"; kill "$pid"'
