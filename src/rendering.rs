@@ -42,27 +42,37 @@ mod linux {
     const KEY: &str = "LIBGL_ALWAYS_SOFTWARE";
     static ORIGINAL: OnceLock<Option<OsString>> = OnceLock::new();
 
-    fn vmware(value: &str) -> bool {
-        value.trim().to_ascii_lowercase().starts_with("vmware")
+    // Only match guest identifiers. Vendors like Microsoft and Oracle
+    // also ship physical machines, so a vendor name alone isn't enough.
+    fn virtual_machine(vendor: &str, product: &str) -> bool {
+        let vendor = vendor.trim().to_ascii_lowercase();
+        let product = product.trim().to_ascii_lowercase();
+        vendor.starts_with("vmware")
+            || matches!(vendor.as_str(), "qemu" | "xen" | "innotek gmbh" | "parallels software international inc.")
+            || product.starts_with("vmware")
+            || product.starts_with("kvm")
+            || product.starts_with("parallels virtual")
+            || matches!(product.as_str(), "virtualbox" | "hvm domu" | "virtual machine" | "google compute engine" | "openstack nova")
     }
 
-    fn detect_vmware() -> bool {
-        ["/sys/class/dmi/id/sys_vendor", "/sys/class/dmi/id/product_name"]
-            .iter().any(|path| std::fs::read_to_string(path).is_ok_and(|s| vmware(&s)))
+    fn detect_vm() -> bool {
+        let vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").unwrap_or_default();
+        let product = std::fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default();
+        virtual_machine(&vendor, &product)
     }
 
-    fn software(mode: Mode, inherited: bool, is_vmware: bool) -> Option<bool> {
+    fn software(mode: Mode, inherited: bool, is_vm: bool) -> Option<bool> {
         match mode {
             Mode::Software => Some(true),
             Mode::Hardware => Some(false),
-            Mode::Auto if is_vmware && !inherited => Some(true),
+            Mode::Auto if is_vm && !inherited => Some(true),
             Mode::Auto => None,
         }
     }
 
     pub(crate) fn configure(mode: Mode) {
         let original = env::var_os(KEY);
-        let vm = mode == Mode::Auto && detect_vmware();
+        let vm = mode == Mode::Auto && original.is_none() && detect_vm();
         let choice = software(mode, original.is_some(), vm);
         if let Some(force) = choice {
             ORIGINAL.set(original).expect("renderer already initialized");
@@ -71,7 +81,7 @@ mod linux {
         }
         if env::var_os("GLYPH_TIMING").is_some() {
             let policy = match (choice, vm) {
-                (Some(true), true) => "software (VMware)",
+                (Some(true), true) => "software (virtual machine)",
                 (Some(true), _) => "software",
                 (Some(false), _) => "hardware preferred",
                 _ => "system/environment",
@@ -101,12 +111,26 @@ mod linux {
     }
 
     #[test]
-    fn vmware_detection_and_overrides() {
-        assert!(vmware("VMware, Inc.\n"));
-        assert!(vmware("VMware Virtual Platform"));
-        assert!(vmware("VMware20,1"));
-        assert!(!vmware("Lenovo"));
-        assert!(!vmware(""));
+    fn detect_virtual_guests() {
+        for (vendor, product) in [
+            ("VMware, Inc.\n", ""), ("", "VMware20,1"),
+            ("Oracle Corporation", "VirtualBox"), ("QEMU", "Standard PC"),
+            ("Red Hat", "KVM"), ("Microsoft Corporation", "Virtual Machine"),
+            ("Xen", "HVM domU"), ("", "Parallels Virtual Platform"),
+            ("", "Google Compute Engine"), ("", "OpenStack Nova"),
+        ] {
+            assert!(virtual_machine(vendor, product), "{vendor} {product}");
+        }
+        for (vendor, product) in [
+            ("Lenovo", "ThinkPad"), ("Microsoft Corporation", "Surface"),
+            ("Oracle Corporation", ""), ("", ""),
+        ] {
+            assert!(!virtual_machine(vendor, product));
+        }
+    }
+
+    #[test]
+    fn respect_renderer_overrides() {
         assert_eq!(software(Mode::Auto, false, true), Some(true));
         assert_eq!(software(Mode::Auto, true, true), None);
         assert_eq!(software(Mode::Auto, false, false), None);
