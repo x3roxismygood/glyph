@@ -38,7 +38,7 @@ jobs:
           else
             VERSION=$(grep '^version' Cargo.toml | head -n1 | sed 's/.*"\(.*\)".*/\1/')
           fi
-          VERSION="$VERSION~vms2.${GITHUB_RUN_NUMBER}"
+          VERSION="$VERSION~vnext.${GITHUB_RUN_NUMBER}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION (tag: v$VERSION)"
@@ -184,14 +184,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apt-get install -y --no-install-recommends procps xvfb xauth xdotool xclip libgl1-mesa-dri libxkbcommon-x11-0 libx11-xcb1 libxcb-xfixes0 libxcb-render0 libxcb-shape0 libxcb-randr0 libxcb-xinput0 libxcb-xkb1 libxinerama1 libxcursor1 libxrandr2 libxi6 libgl1 libegl1 libegl-mesa0
+          apt-get install -y --no-install-recommends python3-pil imagemagick procps xvfb xauth xdotool xclip libgl1-mesa-dri libxkbcommon-x11-0 libx11-xcb1 libxcb-xfixes0 libxcb-render0 libxcb-shape0 libxcb-randr0 libxcb-xinput0 libxcb-xkb1 libxinerama1 libxcursor1 libxrandr2 libxi6 libgl1 libegl1 libegl-mesa0
           export XDG_CONFIG_HOME=$(mktemp -d)
           export XDG_RUNTIME_DIR=$(mktemp -d)
           unset LIBGL_ALWAYS_SOFTWARE
           export GLYPH_TIMING=1 SHELL=/bin/bash
           mkdir -p "$XDG_CONFIG_HOME/glyph-terminal"
-          printf 'rendering=software\ncommand_history=false\ncopy_on_select=true\nglyph_prompt=false\nwindow_width=900\nwindow_height=600\n' > "$XDG_CONFIG_HOME/glyph-terminal/config.conf"
-          xvfb-run -a -s '-screen 0 1440x1000x24' bash -eu <<'SCRIPT'
+          printf 'font_size=24\nrendering=software\ncommand_history=false\ncopy_on_select=true\nglyph_prompt=false\nwindow_width=1800\nwindow_height=600\n' > "$XDG_CONFIG_HOME/glyph-terminal/config.conf"
+          xvfb-run -a -s '-screen 0 2000x1000x24' bash -eu <<'SCRIPT'
           conf="$XDG_CONFIG_HOME/glyph-terminal/config.conf"
           for mode in hardware auto software; do
             sed -i "s/^rendering=.*/rendering=$mode/" "$conf"
@@ -219,6 +219,26 @@ jobs:
           sleep 2
           eval "$(xdotool getwindowgeometry --shell "$win")"
           echo "Window: $WIDTH x $HEIGHT"
+          # Compare the real bar position with the ink at the end of a long line.
+          xdotool type --delay 25 "$(printf 'm%.0s' {1..48})"
+          sleep 1
+          import -window "$win" /tmp/end.png
+          xdotool key Home
+          sleep 1
+          import -window "$win" /tmp/home.png
+          python3 - <<'PY'
+          from PIL import Image, ImageChops
+          end, home = [Image.open('/tmp/'+name+'.png').convert('RGB') for name in ('end','home')]
+          diff = ImageChops.difference(end,home).convert('L').point(lambda n: 255 if n > 20 else 0)
+          x0, y0, x1, y1 = diff.getbbox()
+          assert x1-x0 > 400 and y1-y0 < 60, (x0,y0,x1,y1)
+          row = home.crop((0,y0,home.width-12,y1)).convert('L')
+          ink = row.point(lambda n: 255 if n > 150 else 0).getbbox()[2]
+          print('Cursor right edge:', x1, 'text right edge:', ink)
+          assert abs(x1-ink) <= 7
+          PY
+          xdotool key End ctrl+u
+          sleep .3
           xdotool type --delay 35 'echo abcdefghijklmnopqrstuvwxyz0123456789glyph-tdeb > /tmp/edited'
           xdotool key Home
           xdotool key --repeat 48 --delay 20 Right
