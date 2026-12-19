@@ -56,9 +56,8 @@ pub struct GlyphApp {
     font_size: f32,
     cell_w: f32,
     cell_h: f32,
-    /// Font size the cached cell metrics were measured with, so the layout
-    /// work in measure_cell is skipped when the size hasn't changed.
-    cell_font_size: Option<f32>,
+    /// Font size and display scale both affect pixel rounding.
+    cell_metrics_key: Option<(f32, f32)>,
     theme: Theme,
     themes: Vec<Theme>,
     language: Language,
@@ -175,7 +174,7 @@ impl GlyphApp {
             font_size: cfg.font_size,
             cell_w: 0.0,
             cell_h: 0.0,
-            cell_font_size: None,
+            cell_metrics_key: None,
             theme,
             themes,
             language: Language::from_id(&cfg.language),

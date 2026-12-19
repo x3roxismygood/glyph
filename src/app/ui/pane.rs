@@ -205,6 +205,10 @@ impl GlyphApp {
                     col += 1;
                     continue;
                 }
+                if cell.width == 0 {
+                    col += 1;
+                    continue;
+                }
                 let color = to_color32(cell.effective_fg());
                 let fmt = egui::TextFormat {
                     font_id: font_id.clone(),
@@ -225,8 +229,13 @@ impl GlyphApp {
                 job.append(&text_buf, 0.0, fmt.clone());
                 let start = col;
                 col += 1;
-                while col < line_len {
+                // Keep fallback fonts, combining marks and wide characters
+                // from shifting the remainder of an otherwise monospace run.
+                while cell.c.is_ascii() && cell.combining.is_none() && col < line_len {
                     let c = &line[col];
+                    if !c.c.is_ascii() || c.combining.is_some() || c.width != 1 {
+                        break;
+                    }
                     if c.effective_fg() == fg && c.italic == ital && c.underline == und {
                         text_buf.clear();
                         c.push_text(&mut text_buf);
