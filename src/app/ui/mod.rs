@@ -160,18 +160,56 @@ impl GlyphApp {
             });
     }
     pub(super) fn measure_cell(&mut self, ui: &egui::Ui) {
-        // Cell metrics only depend on the font size: skip the layout work on
-        // frames where it hasn't changed (this runs every frame).
-        if self.cell_font_size == Some(self.font_size) {
+        let key = (self.font_size, ui.ctx().pixels_per_point());
+        if self.cell_metrics_key == Some(key) {
             return;
         }
         let font_id = FontId::monospace(self.font_size);
         let galley = ui
             .painter()
-            .layout_no_wrap("M".to_string(), font_id.clone(), Color32::WHITE);
-        self.cell_w = galley.rect.width().max(1.0);
+            .layout_no_wrap("M".repeat(65), font_id, Color32::WHITE);
+        self.cell_w = grid_advance(&galley);
         self.cell_h = (galley.rect.height() + 2.0).max(1.0);
-        self.cell_font_size = Some(self.font_size);
+        self.cell_metrics_key = Some(key);
     }
 
+}
+
+// The last glyph's bounding box can include a fractional pixel that
+// egui rounds away between glyphs. Measure the actual pen movement.
+fn grid_advance(galley: &egui::Galley) -> f32 {
+    let glyphs = &galley.rows[0].glyphs;
+    let last = glyphs.len() - 1;
+    ((glyphs[last].pos.x - glyphs[0].pos.x) / last as f32).max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_tracks_long_monospace_runs_across_scales() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::app::fonts::setup_fonts(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let _ = ctx.run(Default::default(), |ctx| {
+                let painter = ctx.debug_painter();
+                for size in [13.0, 14.0, 17.0, 23.0, 24.0] {
+                    let layout = |text| painter.layout_no_wrap(
+                        text, FontId::monospace(size), Color32::WHITE,
+                    );
+                    let width = grid_advance(&layout("M".repeat(65)));
+                    let line = layout("sudo apt install --allow-downgrades ./glyph-tdeb".repeat(4));
+                    let glyphs = &line.rows[0].glyphs;
+                    assert_eq!(glyphs.len(), 192);
+                    for (col, glyph) in glyphs.iter().enumerate() {
+                        let error = glyph.pos.x - glyphs[0].pos.x - col as f32 * width;
+                        assert!(error.abs() * ctx.pixels_per_point() <= 1.0,
+                            "scale {scale}, size {size}, col {col}, error {error}");
+                    }
+                }
+            });
+        }
+    }
 }
