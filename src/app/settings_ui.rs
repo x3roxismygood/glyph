@@ -453,6 +453,33 @@ impl GlyphApp {
         });
         ui.add_space(8.0);
 
+        #[cfg(target_os = "linux")]
+        {
+            use crate::rendering::Mode;
+            settings_section(ui, tr(Msg::RenderTitle), c, |ui| {
+                let previous = self.rendering;
+                egui::ComboBox::from_id_salt("linux_rendering")
+                    .width(210.0)
+                    .selected_text(previous.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [Mode::Auto, Mode::Hardware, Mode::Software] {
+                            ui.selectable_value(&mut self.rendering, mode, mode.label());
+                        }
+                    });
+                if previous != self.rendering {
+                    self.save_settings();
+                }
+                let hint = match self.rendering {
+                    Mode::Auto => tr(Msg::RenderAutoHint),
+                    Mode::Hardware => tr(Msg::RenderHwHint),
+                    Mode::Software => tr(Msg::RenderSwHint),
+                };
+                ui.label(RichText::new(hint).color(c.muted).size(11.5));
+                ui.label(RichText::new(tr(Msg::RenderRestart)).color(c.text).size(11.5));
+            });
+            ui.add_space(8.0);
+        }
+
         settings_section(ui, tr(Msg::ScrollbackSection), c, |ui| {
             ui.label(RichText::new(tr(Msg::ScrollbackDesc)).color(c.muted).size(11.5));
             ui.add_space(4.0);
