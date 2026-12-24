@@ -260,7 +260,7 @@ impl GlyphApp {
             self.set_status(tr(Msg::NothingToCopy).to_string());
             return false;
         }
-        ctx.copy_text(text);
+        crate::app::selection::copy_text(ctx, text);
         self.set_status(tr(Msg::Copied).to_string());
         true
     }

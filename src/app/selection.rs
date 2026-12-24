@@ -296,6 +296,40 @@ pub(super) fn selected_text(term: &Terminal, start: CellPos, end: CellPos) -> St
     out
 }
 
+/// X11 guest integrations compare CLIPBOARD and PRIMARY timestamps. The
+/// default backend serves UTF8_STRING but does not answer TIMESTAMP requests.
+/// Keep PRIMARY independent so a middle click still pastes the last selection.
+pub(super) fn copy_text(ctx: &egui::Context, text: String) {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && !text.contains('\0')
+        && copy_x11(&text).unwrap_or(false)
+    {
+        return;
+    }
+    ctx.copy_text(text);
+}
+
+#[cfg(target_os = "linux")]
+fn copy_x11(text: &str) -> std::io::Result<bool> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // Pass text only through stdin. xsel detaches once it has read the
+    // payload. Bound the initial exchange if the X server stops responding.
+    let mut child = std::process::Command::new("/usr/bin/timeout")
+        .args(["-k", "1", "1", "/usr/bin/xsel", "--clipboard", "--input",
+               "--logfile", "/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok());
+    let status = child.wait()?;
+    Ok(written && status.success())
+}
+
 pub(super) fn read_clipboard_text() -> Option<String> {
     #[cfg(target_os = "macos")]
     {

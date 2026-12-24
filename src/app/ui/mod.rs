@@ -151,7 +151,7 @@ impl GlyphApp {
                     }
                 }
                 if let Some(text) = copy_text {
-                    ctx.copy_text(text);
+                    crate::app::selection::copy_text(ctx, text);
                     statuses.push(tr(Msg::Copied).to_string());
                 }
                 for st in statuses {
