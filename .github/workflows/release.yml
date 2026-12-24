@@ -114,6 +114,7 @@ jobs:
           cat > "$PKGDIR/DEBIAN/control" <<EOF
           Package: ${APP_NAME}
           Version: ${VERSION}
+          Depends: xsel
           Section: utils
           Priority: optional
           Architecture: ${ARCH}

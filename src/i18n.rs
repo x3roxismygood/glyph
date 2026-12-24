@@ -197,6 +197,7 @@ pub enum Msg {
     GeneralPageDesc,
     StartupDirSection,
     StartupDirDesc,
+    InheritTabDirectory,
     PathLabel,
     PathExampleWin,
     PathExampleUnix,
@@ -205,6 +206,17 @@ pub enum Msg {
     ShellExampleWin,
     ShellExampleUnix,
     SelectionSectionTitle,
+    CommandHistoryTitle,
+    CommandHistoryToggle,
+    CommandHistoryHint,
+    RenderTitle,
+    RenderAuto,
+    RenderHardware,
+    RenderSoftware,
+    RenderAutoHint,
+    RenderHwHint,
+    RenderSwHint,
+    RenderRestart,
     CopyOnSelectCheckbox,
     ScrollbackSection,
     ScrollbackDesc,
@@ -481,9 +493,10 @@ fn es(key: Msg) -> &'static str {
         Msg::LanguageSectionDesc => "Idioma de la interfaz. El cambio se aplica al instante.",
         Msg::GeneralPageTitle => "Configuración",
         Msg::GeneralPageDesc => "Comportamiento de la terminal: arranque, shell, selección e historial.",
+        Msg::InheritTabDirectory => "Abrir nuevas pestañas en el directorio del panel activo",
         Msg::StartupDirSection => "Directorio inicial",
         Msg::StartupDirDesc => {
-            "Ruta donde se ubicará la shell al abrir la terminal o nuevas pestañas. Vacío = carpeta de usuario."
+            "Directorio al iniciar Glyph y cuando no se herede la ruta del panel activo. Si se deja vacío, se usa la carpeta de usuario."
         }
         Msg::PathLabel => "Ruta",
         Msg::PathExampleWin => "Opcional · ej: C:\\Users\\tu-usuario\\proyectos",
@@ -493,6 +506,17 @@ fn es(key: Msg) -> &'static str {
         Msg::ShellExampleWin => "Opcional · ej: pwsh.exe",
         Msg::ShellExampleUnix => "Opcional · ej: /usr/bin/fish",
         Msg::SelectionSectionTitle => "Selección",
+        Msg::CommandHistoryTitle => "Historial de comandos",
+        Msg::CommandHistoryToggle => "Desactivar historial",
+        Msg::CommandHistoryHint => "Al marcar esta casilla, Glyph borra su historial de sesión y deja de registrar comandos y mostrar sugerencias. El historial de la shell se mantiene intacto.",
+        Msg::RenderTitle => "Renderizado",
+        Msg::RenderAuto => "Automático",
+        Msg::RenderHardware => "Aceleración gráfica",
+        Msg::RenderSoftware => "Software (CPU)",
+        Msg::RenderAutoHint => "Usa la CPU en máquinas virtuales detectadas y el controlador del sistema en los demás equipos. Respeta LIBGL_ALWAYS_SOFTWARE.",
+        Msg::RenderHwHint => "Prefiere la aceleración gráfica si el controlador la admite.",
+        Msg::RenderSwHint => "Usa la CPU. Puede acelerar el arranque en máquinas virtuales.",
+        Msg::RenderRestart => "El cambio se aplica al volver a abrir Glyph.",
         Msg::CopyOnSelectCheckbox => "Copiar automáticamente al seleccionar",
         Msg::ScrollbackSection => "Scrollback",
         Msg::ScrollbackDesc => {
@@ -553,7 +577,7 @@ fn es(key: Msg) -> &'static str {
         Msg::HelpMouseZoomDesc => "Zoom de fuente",
         Msg::HelpSuggestionsSection => "Sugerencias inline",
         Msg::HelpSuggestionsBody => {
-            "Mientras escribes, Glyph sugiere el resto del comando basándose en tu historial de comandos (el de tu shell y el ejecutado en este panel)."
+            "Si el historial de Glyph está activo, las sugerencias se basan en los comandos de la shell y del panel actual."
         }
         Msg::HelpSuggestionsAccept => {
             "Pulsa Tab o → para aceptar la sugerencia (Ctrl+→ acepta solo una palabra), o sigue escribiendo para ignorarla."
@@ -761,9 +785,10 @@ fn en(key: Msg) -> &'static str {
         Msg::LanguageSectionDesc => "Interface language. Applied immediately.",
         Msg::GeneralPageTitle => "General",
         Msg::GeneralPageDesc => "Terminal behavior: startup, shell, selection and history.",
+        Msg::InheritTabDirectory => "Open new tabs in the active pane’s directory",
         Msg::StartupDirSection => "Startup directory",
         Msg::StartupDirDesc => {
-            "Path where the shell starts when opening the terminal or new tabs. Empty = user home."
+            "Directory for startup and tabs that do not inherit a path. Leave empty to use your home folder."
         }
         Msg::PathLabel => "Path",
         Msg::PathExampleWin => "Optional · e.g. C:\\Users\\you\\projects",
@@ -773,6 +798,17 @@ fn en(key: Msg) -> &'static str {
         Msg::ShellExampleWin => "Optional · e.g. pwsh.exe",
         Msg::ShellExampleUnix => "Optional · e.g. /usr/bin/fish",
         Msg::SelectionSectionTitle => "Selection",
+        Msg::CommandHistoryTitle => "Command history",
+        Msg::CommandHistoryToggle => "Disable history",
+        Msg::CommandHistoryHint => "Checking this box clears Glyph’s session history and stops recording commands and showing suggestions. Shell history is unaffected.",
+        Msg::RenderTitle => "Rendering",
+        Msg::RenderAuto => "Automatic",
+        Msg::RenderHardware => "Hardware acceleration",
+        Msg::RenderSoftware => "Software (CPU)",
+        Msg::RenderAutoHint => "Use the CPU in detected virtual machines and the system driver elsewhere. Respects LIBGL_ALWAYS_SOFTWARE.",
+        Msg::RenderHwHint => "Prefer hardware acceleration when supported by the driver.",
+        Msg::RenderSwHint => "Use the CPU. This may speed up startup in virtual machines.",
+        Msg::RenderRestart => "Restart Glyph to apply this change.",
         Msg::CopyOnSelectCheckbox => "Automatically copy on selection",
         Msg::ScrollbackSection => "Scrollback",
         Msg::ScrollbackDesc => {
@@ -833,7 +869,7 @@ fn en(key: Msg) -> &'static str {
         Msg::HelpMouseZoomDesc => "Font zoom",
         Msg::HelpSuggestionsSection => "Inline suggestions",
         Msg::HelpSuggestionsBody => {
-            "As you type, Glyph suggests the rest of the command based on your command history (your shell's and this pane's)."
+            "When Glyph history is enabled, suggestions use commands from your shell and the current pane."
         }
         Msg::HelpSuggestionsAccept => {
             "Press Tab or → to accept the suggestion (Ctrl+→ accepts one word only), or keep typing to ignore it."

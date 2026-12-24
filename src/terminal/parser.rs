@@ -328,6 +328,7 @@ impl<'a> Perform for Performer<'a> {
                         // even if the user was scrolled up in the history.
                         self.t.scroll_offset = 0;
                         if mode == 3 {
+                            self.t.invalidate_rows();
                             self.t.scrollback.clear();
                         }
                     }
@@ -768,6 +769,7 @@ impl<'a> Perform for Performer<'a> {
                 fresh.max_scrollback = max_sb;
                 fresh.cell_pixel_w = cw;
                 fresh.cell_pixel_h = ch;
+                fresh.first_row = self.t.live_top();
                 fresh.clear();
                 *self.t = fresh;
             }

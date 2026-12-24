@@ -3,17 +3,23 @@
 //! Split out of the old monolithic `app` module; `GlyphApp` (see `super`)
 //! owns the tabs and drives this model from its frame handlers.
 
-use super::history::{is_sensitive_command, load_shell_history};
+use super::history::CommandHistory;
 use super::selection::accept_word_prefix;
 use crate::pty::PtyHandle;
 use crate::terminal::{Terminal, Theme};
 use eframe::egui::{self, Color32};
-use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CellPos {
     pub(super) row: usize,
     pub(super) col: usize,
+}
+
+impl CellPos {
+    // Mouse events are viewport-relative. Store both endpoints in buffer space.
+    pub(super) fn in_buffer(self, term: &Terminal) -> Self {
+        Self { row: term.viewport_top() + self.row, ..self }
+    }
 }
 
 #[derive(Default)]
@@ -30,7 +36,7 @@ pub(super) struct Pane {
     pub(super) term: Terminal,
     pub(super) pty: PtyHandle,
     pub(super) line: String,
-    pub(super) history: VecDeque<String>,
+    pub(super) history: CommandHistory,
     pub(super) suggestion: Option<String>,
     pub(super) sel_start: Option<CellPos>,
     pub(super) sel_end: Option<CellPos>,
@@ -206,7 +212,7 @@ impl Pane {
         cols: usize,
         rows: usize,
         theme: &Theme,
-        history: VecDeque<String>,
+        history: CommandHistory,
     ) -> Self {
         let mut term = Terminal::new(cols, rows);
         term.apply_theme(theme);
@@ -239,21 +245,7 @@ impl Pane {
             self.sensitive_input = false;
             return;
         }
-        if text.is_empty() {
-            return;
-        }
-        let trimmed = text.trim().to_string();
-        if trimmed.is_empty() {
-            return;
-        }
-        if is_sensitive_command(&trimmed) {
-            return;
-        }
-        self.history.retain(|h| h != &trimmed);
-        self.history.push_front(trimmed);
-        while self.history.len() > 2000 {
-            self.history.pop_back();
-        }
+        self.history.record(text);
     }
 
     /// Send text to this pane's shell: returns the view to the live prompt
@@ -304,28 +296,11 @@ impl Pane {
             self.suggestion = None;
             return;
         }
-        let prefix = self.line.trim_start();
-        if prefix.is_empty() {
-            self.suggestion = None;
-            return;
-        }
-        // Suggest from shell history (preloaded from HISTFILE/shell history files)
-        // plus commands executed in this pane. Matching is case-sensitive and
-        // prefix-based over the full command line, so multi-word commands
-        // (e.g. "ssh host -p 2222") can be suggested too.
-        self.suggestion = self
-            .history
-            .iter()
-            .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
-            .map(|h| h[prefix.len()..].to_string());
+        self.suggestion = self.history.suggest(&self.line);
     }
 }
 
 impl Tab {
-    pub(super) fn new(pty: PtyHandle, cols: usize, rows: usize, theme: &Theme, index: usize, id: u64) -> Self {
-        Self::new_with_history(pty, cols, rows, theme, index, id, load_shell_history())
-    }
-
     pub(super) fn new_with_history(
         pty: PtyHandle,
         cols: usize,
@@ -333,7 +308,7 @@ impl Tab {
         theme: &Theme,
         index: usize,
         id: u64,
-        history: VecDeque<String>,
+        history: CommandHistory,
     ) -> Self {
         let pane = Pane::new_with_history(0, pty, cols, rows, theme, history);
         Self {
