@@ -400,6 +400,9 @@ impl GlyphApp {
                     self.set_status(tr(Msg::StartupDirUserHome).to_string());
                 }
             });
+            if ui.checkbox(&mut self.inherit_tab_directory, tr(Msg::InheritTabDirectory)).changed() {
+                self.save_settings();
+            }
         });
         ui.add_space(8.0);
 

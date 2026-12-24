@@ -197,6 +197,7 @@ pub enum Msg {
     GeneralPageDesc,
     StartupDirSection,
     StartupDirDesc,
+    InheritTabDirectory,
     PathLabel,
     PathExampleWin,
     PathExampleUnix,
@@ -492,9 +493,10 @@ fn es(key: Msg) -> &'static str {
         Msg::LanguageSectionDesc => "Idioma de la interfaz. El cambio se aplica al instante.",
         Msg::GeneralPageTitle => "Configuración",
         Msg::GeneralPageDesc => "Comportamiento de la terminal: arranque, shell, selección e historial.",
+        Msg::InheritTabDirectory => "Abrir nuevas pestañas en el directorio del panel activo",
         Msg::StartupDirSection => "Directorio inicial",
         Msg::StartupDirDesc => {
-            "Ruta donde se ubicará la shell al abrir la terminal o nuevas pestañas. Vacío = carpeta de usuario."
+            "Directorio al iniciar Glyph y cuando no se herede la ruta del panel activo. Si se deja vacío, se usa la carpeta de usuario."
         }
         Msg::PathLabel => "Ruta",
         Msg::PathExampleWin => "Opcional · ej: C:\\Users\\tu-usuario\\proyectos",
@@ -783,9 +785,10 @@ fn en(key: Msg) -> &'static str {
         Msg::LanguageSectionDesc => "Interface language. Applied immediately.",
         Msg::GeneralPageTitle => "General",
         Msg::GeneralPageDesc => "Terminal behavior: startup, shell, selection and history.",
+        Msg::InheritTabDirectory => "Open new tabs in the active pane’s directory",
         Msg::StartupDirSection => "Startup directory",
         Msg::StartupDirDesc => {
-            "Path where the shell starts when opening the terminal or new tabs. Empty = user home."
+            "Directory for startup and tabs that do not inherit a path. Leave empty to use your home folder."
         }
         Msg::PathLabel => "Path",
         Msg::PathExampleWin => "Optional · e.g. C:\\Users\\you\\projects",

@@ -11,6 +11,7 @@ pub(super) struct AppConfig {
     pub(super) theme_name: String,
     pub(super) max_scrollback: usize,
     pub(super) startup_dir: String,
+    pub(super) inherit_tab_directory: bool,
     pub(super) shell_command: String,
     pub(super) copy_on_select: bool,
     pub(super) command_history: bool,
@@ -33,6 +34,7 @@ impl Default for AppConfig {
             theme_name: "Dracula".to_string(),
             max_scrollback: 5000,
             startup_dir: String::new(),
+            inherit_tab_directory: false,
             shell_command: String::new(),
             copy_on_select: false,
             command_history: true,
@@ -128,6 +130,7 @@ fn parse_config(text: &str) -> AppConfig {
                 }
             },
             "max_scrollback" => if let Ok(v) = v.trim().parse::<usize>() { cfg.max_scrollback = v.clamp(500, 100_000); },
+            "inherit_tab_directory" => cfg.inherit_tab_directory = v.trim() == "true",
             "startup_dir" => cfg.startup_dir = v.trim().to_string(),
             "shell_command" => cfg.shell_command = v.trim().to_string(),
             "command_history" => cfg.command_history = v.trim() == "true",
@@ -207,12 +210,13 @@ pub(super) fn save_config(cfg: &AppConfig) {
 
 fn config_text(cfg: &AppConfig) -> String {
     format!(
-        "language={}\nfont_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\nshell_command={}\ncopy_on_select={}\ncommand_history={}\nrendering={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
+        "language={}\nfont_size={}\ntheme_name={}\nmax_scrollback={}\nstartup_dir={}\ninherit_tab_directory={}\nshell_command={}\ncopy_on_select={}\ncommand_history={}\nrendering={}\ncursor_style={}\ncursor_style_version=2\nshortcuts_version=2\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_fullscreen={}\nglyph_prompt={}\nprompt_style={}\n{}",
         cfg.language,
         cfg.font_size,
         cfg.theme_name,
         cfg.max_scrollback,
         cfg.startup_dir,
+        cfg.inherit_tab_directory,
         cfg.shell_command,
         cfg.copy_on_select,
         cfg.command_history,
@@ -254,6 +258,7 @@ mod tests {
             theme_name: "Nord".to_string(),
             max_scrollback: 9000,
             startup_dir: "/tmp/proyectos".to_string(),
+            inherit_tab_directory: false,
             shell_command: "/usr/bin/fish".to_string(),
             copy_on_select: true,
             command_history: true,
@@ -310,4 +315,14 @@ mod tests {
         assert_eq!(loaded.prompt_style, "glyph");
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn tab_directory_setting_is_opt_in_and_persists() {
+    let mut cfg = parse_config("startup_dir=/tmp");
+    assert!(!cfg.inherit_tab_directory);
+    cfg.inherit_tab_directory = true;
+    let saved = parse_config(&config_text(&cfg));
+    assert!(saved.inherit_tab_directory);
+    assert_eq!(saved.startup_dir, "/tmp");
 }
