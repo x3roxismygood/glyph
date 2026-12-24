@@ -141,6 +141,7 @@ impl Terminal {
                 self.scrollback.push_back(line);
                 if self.scrollback.len() > self.max_scrollback {
                     self.scrollback.pop_front();
+                    self.first_row += 1;
                 } else if self.scroll_offset > 0 {
                     self.scroll_offset = (self.scroll_offset + 1).min(self.scrollback.len());
                 }
@@ -327,6 +328,7 @@ impl Terminal {
     pub fn clear(&mut self) {
         let blank = self.blank_cell();
         self.screen = vec![vec![blank; self.cols]; self.rows];
+        self.invalidate_rows();
         self.scrollback.clear();
         self.cursor.row = 0;
         self.cursor.col = 0;
@@ -396,6 +398,7 @@ impl Terminal {
             let blank = self.blank_cell();
             let old_screen =
                 std::mem::replace(&mut self.screen, vec![vec![blank; self.cols]; self.rows]);
+            self.invalidate_rows();
             self.alt_screen = Some(old_screen);
             self.alt_cursor = Some(self.cursor.clone());
             self.alt_scrollback = Some(std::mem::take(&mut self.scrollback));
@@ -413,6 +416,7 @@ impl Terminal {
 
     pub(super) fn leave_alt_screen(&mut self, restore_cursor: bool) {
         if let Some(screen) = self.alt_screen.take() {
+            self.invalidate_rows();
             self.screen = screen;
             if let Some(c) = self.alt_cursor.take() {
                 self.cursor = c;

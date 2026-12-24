@@ -5,12 +5,57 @@
 
 use std::collections::VecDeque;
 
-pub(super) fn load_shell_history() -> VecDeque<String> {
-    static CACHE: std::sync::OnceLock<VecDeque<String>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(load_shell_history_uncached).clone()
+// None disables both importing shell history and recording new commands.
+#[derive(Clone)]
+pub(super) struct CommandHistory(pub(super) Option<VecDeque<String>>);
+
+impl CommandHistory {
+    pub(super) fn load(enabled: bool, read: impl FnOnce() -> VecDeque<String>) -> Self {
+        Self(enabled.then(read))
+    }
+
+    pub(super) fn record(&mut self, text: &str) {
+        let Some(entries) = self.0.as_mut() else { return; };
+        if text.is_empty() {
+            return;
+        }
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if is_sensitive_command(&trimmed) {
+            return;
+        }
+        entries.retain(|h| h != &trimmed);
+        entries.push_front(trimmed);
+        while entries.len() > 2000 {
+            entries.pop_back();
+        }
+    }
+
+    pub(super) fn suggest(&self, line: &str) -> Option<String> {
+        let prefix = line.trim_start();
+        if prefix.is_empty() {
+            return None;
+        }
+        self.0.as_ref()?.iter()
+            .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
+            .map(|h| h[prefix.len()..].to_string())
+    }
 }
 
-pub(super) fn load_shell_history_uncached() -> VecDeque<String> {
+fn history_tail(mut reader: impl std::io::Read + std::io::Seek) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::{Read, SeekFrom};
+    const LIMIT: u64 = 256 * 1024;
+    let len = reader.seek(SeekFrom::End(0))?;
+    let start = len.saturating_sub(LIMIT);
+    reader.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    reader.take(LIMIT).read_to_end(&mut bytes)?;
+    Ok((bytes, start > 0))
+}
+
+pub(super) fn load_shell_history() -> VecDeque<String> {
     let home = match std::env::var_os("HOME") {
         Some(h) => std::path::PathBuf::from(h),
         None => return VecDeque::new(),
@@ -55,36 +100,26 @@ pub(super) fn load_shell_history_uncached() -> VecDeque<String> {
         if !seen_paths.insert(key) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else { continue; };
-        let start = bytes.len().saturating_sub(256 * 1024);
-        let text = String::from_utf8_lossy(&bytes[start..]);
-        let text = if start > 0 {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok((bytes, truncated)) = std::fs::File::open(&path).and_then(history_tail) else { continue; };
+        let text = String::from_utf8_lossy(&bytes);
+        let text = if truncated {
             text.split_once('\n').map(|(_, rest)| rest).unwrap_or(&text)
         } else {
             &text
         };
         let fmt = detect_history_format(text, fmt);
 
-        let mut file_cmds: Vec<String> = Vec::new();
-        for cmd in parse_history_text(text, fmt) {
+        // A single set handles duplicates both within and across history files.
+        for cmd in parse_history_text(text, fmt).into_iter().rev() {
             let trimmed = cmd.trim();
             if trimmed.is_empty() || trimmed.contains('\n') || is_sensitive_command(trimmed) {
                 continue;
             }
-            file_cmds.push(trimmed.to_string());
-        }
-        // Dedup within file keeping the last (most recent) occurrence.
-        let mut seen_in_file: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut file_newest_first: Vec<String> = Vec::new();
-        for cmd in file_cmds.into_iter().rev() {
-            if seen_in_file.insert(cmd.clone()) {
-                file_newest_first.push(cmd);
-            }
-        }
-
-        for cmd in file_newest_first {
-            if seen_cmds.insert(cmd.clone()) {
-                merged_newest_first.push(cmd);
+            if seen_cmds.insert(trimmed.to_owned()) {
+                merged_newest_first.push(trimmed.to_owned());
                 if merged_newest_first.len() >= 2000 {
                     return VecDeque::from(merged_newest_first);
                 }
@@ -288,23 +323,35 @@ mod tests {
         assert_eq!(parsed[1], "ssh pinguino@servidor.cogny.es -p 2222");
     }
     #[test]
-    fn history_suggestion_uses_only_history() {
-        fn suggest_from_history(history: &[&str], line: &str) -> Option<String> {
-            let prefix = line.trim_start();
-            if prefix.is_empty() {
-                return None;
-            }
-            history
-                .iter()
-                .find(|h| h.starts_with(prefix) && h.len() > prefix.len())
-                .map(|h| h[prefix.len()..].to_string())
-        }
 
-        let history = vec!["git status", "git switch main", "cargo test"];
-        assert_eq!(suggest_from_history(&history, "gi"), Some("t status".to_string()));
-        assert_eq!(suggest_from_history(&history, "git s"), Some("tatus".to_string()));
-        assert_eq!(suggest_from_history(&history, "cargo t"), Some("est".to_string()));
-        assert_eq!(suggest_from_history(&history, "docker"), None); // never executed
-        assert_eq!(suggest_from_history(&history, ""), None);
+    fn history_reads_only_the_requested_tail() {
+        use std::io::Cursor;
+        let mut data = vec![b'a'; 256 * 1024];
+        assert_eq!(history_tail(Cursor::new(&data)).unwrap(), (data.clone(), false));
+        data.extend_from_slice(b"\nlast command\n");
+        let (tail, truncated) = history_tail(Cursor::new(&data)).unwrap();
+        assert!(truncated);
+        assert_eq!(tail, &data[data.len() - 256 * 1024..]);
+        assert_eq!(history_tail(Cursor::new(b"")).unwrap(), (vec![], false));
+    }
+
+    #[test]
+    fn history_suggestion_uses_only_history() {
+        let mut history = CommandHistory::load(true, || VecDeque::from(["git switch main".into()]));
+        history.record("git status");
+        history.record("cargo test");
+        assert_eq!(history.suggest("gi"), Some("t status".to_string()));
+        assert_eq!(history.suggest("git s"), Some("tatus".to_string()));
+        assert_eq!(history.suggest("cargo t"), Some("est".to_string()));
+        assert_eq!(history.suggest("docker"), None); // never executed
+        assert_eq!(history.suggest(""), None);
+    }
+
+    #[test]
+    fn disabled_history_skips_files_and_session_commands() {
+        let mut history = CommandHistory::load(false, || panic!("unexpected history read"));
+        history.record("echo private");
+        assert!(history.0.is_none());
+        assert_eq!(history.clone().suggest("echo"), None);
     }
 }

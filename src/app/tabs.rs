@@ -173,19 +173,11 @@ impl GlyphApp {
         } else {
             Some(self.shell_command.trim().to_string())
         };
-        let cwd = if self.startup_dir.trim().is_empty() {
-            None
-        } else {
-            Some(self.startup_dir.trim().to_string())
-        };
-        // Windows: the shell reports its directory via OSC 9;9, so a new tab
-        // inherits the current directory. When a startup_dir is
-        // configured it still wins. Linux/macOS behavior is unchanged.
-        let cwd = if cfg!(windows) && cwd.is_none() {
-            self.active_pane().term.cwd()
-        } else {
-            cwd
-        };
+        let cwd = tab_directory(&self.startup_dir, self.inherit_tab_directory, || {
+            let pane = self.active_pane();
+            // Resolve at the time of the shortcut, before the tab title cache refreshes.
+            if cfg!(windows) { pane.term.cwd() } else { pane.pty.cwd() }
+        });
         match PtyHandle::spawn(shell, cwd, cols as u16, rows as u16) {
             Ok(pty) => {
                 let initial_cwd = pty.cwd();
@@ -193,7 +185,7 @@ impl GlyphApp {
                 let index = self.tabs.len();
                 let tab_id = self.next_tab_id;
                 self.next_tab_id += 1;
-                let mut tab = Tab::new(pty, cols, rows, &self.theme, index, tab_id);
+                let mut tab = Tab::new_with_history(pty, cols, rows, &self.theme, index, tab_id, self.shell_history.clone());
                 tab.panes[0].term.max_scrollback = self.active_pane().term.max_scrollback;
                 tab.new_tab_title_pending = true;
                 tab.initial_cwd = initial_cwd.clone();
@@ -298,4 +290,27 @@ impl GlyphApp {
         self.rename_open = true;
     }
 
+}
+
+fn tab_directory(startup: &str, inherit: bool, current: impl FnOnce() -> Option<String>) -> Option<String> {
+    let startup = startup.trim();
+    // Preserve the existing Windows fallback when no startup path is set.
+    if inherit || (cfg!(windows) && startup.is_empty()) {
+        if let Some(dir) = current().filter(|dir| {
+            let path = std::path::Path::new(dir);
+            path.is_absolute() && path.is_dir()
+        }) {
+            return Some(dir);
+        }
+    }
+    (!startup.is_empty()).then(|| startup.to_owned())
+}
+
+#[test]
+fn active_directory_takes_precedence_only_when_requested() {
+    let dir = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+    assert_eq!(tab_directory("fallback", true, || Some(dir.clone())), Some(dir));
+    assert_eq!(tab_directory("fallback", false, || panic!("unexpected lookup")), Some("fallback".into()));
+    assert_eq!(tab_directory("fallback", true, || None), Some("fallback".into()));
+    assert_eq!(tab_directory("", true, || Some("missing".into())), None);
 }

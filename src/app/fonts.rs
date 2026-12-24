@@ -1,6 +1,6 @@
 //! Font setup: bundled symbol fallbacks plus system font discovery.
 
-use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
+use eframe::egui::{FontData, FontDefinitions, FontFamily};
 
 /// Bundled symbol fallback (Noto Sans Symbols 2, SIL OFL 1.1; see
 /// `assets/fonts/NotoSansSymbols2-OFL.txt`). It covers the glyphs plain
@@ -71,8 +71,8 @@ const FALLBACK_FONT_PATTERNS: &[&str] = &[
     "opensymbol",
 ];
 
-pub(super) fn setup_fonts(ctx: &egui::Context) {
-    ctx.set_fonts(build_font_definitions());
+pub(super) fn setup_fonts(ctx: &eframe::egui::Context) {
+    ctx.set_fonts(primary_fonts());
 }
 
 /// Lowercase a font file name and drop separators so patterns match names
@@ -107,7 +107,7 @@ fn fallback_variant_penalty(path: &str) -> (usize, usize) {
     (penalty, path.len())
 }
 
-pub(super) fn build_font_definitions() -> FontDefinitions {
+fn primary_fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut candidates: Vec<String> = Vec::new();
 
@@ -205,6 +205,11 @@ pub(super) fn build_font_definitions() -> FontDefinitions {
     //    wins over a proportional Nerd Font's double-width icons.
     insert_bundled_font(&mut fonts, "bundled_nerd_symbols_mono", BUNDLED_NERD_FONT);
 
+    fonts
+}
+
+pub(super) fn build_font_definitions() -> FontDefinitions {
+    let mut fonts = primary_fonts();
     // 2. System symbol/icon fonts, notably a user-installed Nerd Font for
     //    Private Use Area icons a bundled font lacks, and monospaced
     //    symbol fonts such as FreeMono whose advances match the cell
@@ -378,7 +383,7 @@ pub(super) fn find_symbol_fonts_in(roots: &[std::path::PathBuf]) -> Vec<String> 
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if entry.file_type().map(|t| t.is_dir() || (t.is_symlink() && path.is_dir())).unwrap_or(false) {
                 if depth < MAX_DEPTH {
                     stack.push((path, depth + 1));
                 }

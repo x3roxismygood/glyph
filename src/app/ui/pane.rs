@@ -53,6 +53,8 @@ impl GlyphApp {
         if pane.last_cols != cols || pane.last_rows != rows {
             pane.last_cols = cols;
             pane.last_rows = rows;
+            pane.sel_start = None;
+            pane.sel_end = None;
             pane.term.resize(cols, rows);
             let _ = pane.pty.resize(cols as u16, rows as u16);
         }
@@ -121,17 +123,9 @@ impl GlyphApp {
         // highlight always matches the copied text cell-for-cell (no easing
         // — an animated highlight floated mid-word after double-click and
         // never looked delimited).
-        let sel_display: Option<((f32, f32), (f32, f32))> =
-            match (pane.sel_start, pane.sel_end) {
-                (Some(ss), Some(se)) => {
-                    let (s, e) = normalize_selection(ss, se);
-                    Some((
-                        (s.row as f32, s.col as f32),
-                        (e.row as f32, e.col as f32),
-                    ))
-                }
-                _ => None,
-            };
+        let sel_display = pane.sel_start.zip(pane.sel_end)
+            .map(|(s, e)| normalize_selection(s, e));
+        let viewport_top = pane.term.viewport_top();
 
         // Paint rows
         let lines = pane.term.visible_lines_ref();
@@ -163,17 +157,11 @@ impl GlyphApp {
             }
 
             // selection highlight (exact selection range, cell-aligned)
-            if let Some(((ds_row, ds_col), (de_row, de_col))) = sel_display {
-                let r0 = ds_row.floor();
-                let r1 = de_row.floor();
-                let row_f = row_idx as f32;
-                if row_f >= r0 && row_f <= r1 {
-                    let start_col = if row_f == r0 { ds_col.max(0.0) } else { 0.0 };
-                    let end_col = if row_f == r1 {
-                        de_col.min(cols.saturating_sub(1) as f32)
-                    } else {
-                        cols.saturating_sub(1) as f32
-                    };
+            if let Some((start, end)) = sel_display {
+                let row = viewport_top + row_idx;
+                if (start.row..=end.row).contains(&row) {
+                    let start_col = if row == start.row { start.col } else { 0 } as f32;
+                    let end_col = if row == end.row { end.col } else { cols.saturating_sub(1) } as f32;
                     let x0 = origin.x + start_col * cell_w;
                     let x1 = (origin.x + (end_col + 1.0) * cell_w)
                         .min(origin.x + cols as f32 * cell_w);
@@ -205,6 +193,10 @@ impl GlyphApp {
                     col += 1;
                     continue;
                 }
+                if cell.width == 0 {
+                    col += 1;
+                    continue;
+                }
                 let color = to_color32(cell.effective_fg());
                 let fmt = egui::TextFormat {
                     font_id: font_id.clone(),
@@ -225,8 +217,13 @@ impl GlyphApp {
                 job.append(&text_buf, 0.0, fmt.clone());
                 let start = col;
                 col += 1;
-                while col < line_len {
+                // Keep fallback fonts, combining marks and wide characters
+                // from shifting the remainder of an otherwise monospace run.
+                while cell.c.is_ascii() && cell.combining.is_none() && col < line_len {
                     let c = &line[col];
+                    if !c.c.is_ascii() || c.combining.is_some() || c.width != 1 {
+                        break;
+                    }
                     if c.effective_fg() == fg && c.italic == ital && c.underline == und {
                         text_buf.clear();
                         c.push_text(&mut text_buf);
@@ -481,12 +478,8 @@ fn handle_pane_wheel(
             }
         } else if scroll_delta > 0.0 {
             pane.term.scroll_view_up(lines);
-            pane.sel_start = None;
-            pane.sel_end = None;
         } else {
             pane.term.scroll_view_down(lines);
-            pane.sel_start = None;
-            pane.sel_end = None;
         }
     }
 }
@@ -579,6 +572,7 @@ fn handle_pane_mouse(
                         word_range_at(line, cell.col)
                     };
                     if start != end || (start < line.len() && line[start].c != ' ') {
+                        let cell = cell.in_buffer(&pane.term);
                         pane.sel_start = Some(CellPos { row: cell.row, col: start });
                         pane.sel_end = Some(CellPos { row: cell.row, col: end });
                         if copy_on_select {
@@ -600,6 +594,7 @@ fn handle_pane_mouse(
         } else if pane_resp.drag_started() {
             if let Some(pos) = pane_resp.interact_pointer_pos() {
                 let cell = pos_to_cell(pos, origin, cell_w, cell_h, cols, rows);
+                let cell = cell.in_buffer(&pane.term);
                 pane.sel_start = Some(cell);
                 pane.sel_end = Some(cell);
             }
@@ -622,41 +617,23 @@ fn handle_pane_mouse(
                 let moved = pane_resp.dragged() || outside_vertically
                     || pane.sel_start != pane.sel_end;
                 if moved {
-                    let mut scroll_delta_rows: isize = 0;
-                    let can_scroll = pane.term.alt_screen.is_none();
-                    if can_scroll && pos.y < top_edge && pane.term.scroll_offset < pane.term.scrollback.len() {
-                        let dist = (top_edge - pos.y).max(0.0);
-                        let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
-                        let before = pane.term.scroll_offset;
-                        pane.term.scroll_view_up(lines);
-                        scroll_delta_rows = (pane.term.scroll_offset - before) as isize;
-                    } else if can_scroll && pos.y > bottom_edge && pane.term.scroll_offset > 0 {
-                        let dist = (pos.y - bottom_edge).max(0.0);
-                        let lines = ((dist / cell_h).ceil() as usize).clamp(1, 5);
-                        let before = pane.term.scroll_offset;
-                        pane.term.scroll_view_down(lines);
-                        scroll_delta_rows = pane.term.scroll_offset as isize - before as isize;
-                    }
-
-                    // Selection coordinates are in visible-grid rows. When the view
-                    // scrolls, anchor the start to the same content by shifting it too.
-                    if scroll_delta_rows != 0 {
-                        if let Some(start) = pane.sel_start {
-                            let r = start.row as isize + scroll_delta_rows;
-                            let r = r.clamp(0, rows.saturating_sub(1) as isize) as usize;
-                            pane.sel_start = Some(CellPos { row: r, col: start.col });
+                    let offset_before = pane.term.scroll_offset;
+                    if pane.term.alt_screen.is_none() && outside_vertically {
+                        let distance = (top_edge - pos.y).max(pos.y - bottom_edge);
+                        let lines = ((distance / cell_h).ceil() as usize).clamp(1, 5);
+                        if pos.y < top_edge {
+                            pane.term.scroll_view_up(lines);
+                        } else {
+                            pane.term.scroll_view_down(lines);
                         }
                     }
 
                     let clamped_y = pos.y.clamp(origin.y, bottom_edge - 0.001);
                     let clamped_pos = egui::pos2(pos.x, clamped_y);
                     let cell = pos_to_cell(clamped_pos, origin, cell_w, cell_h, cols, rows);
-                    pane.sel_end = Some(cell);
-
-                    if outside_vertically {
-                        // Keep repainting while the pointer is held outside the grid
-                        // so scrolling continues even without pointer movement.
-                        ui.ctx().request_repaint();
+                    pane.sel_end = Some(cell.in_buffer(&pane.term));
+                    if pane.term.scroll_offset != offset_before {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                     }
                 }
             }
@@ -814,9 +791,10 @@ fn pane_context_menu(
         if ctx_select_all {
             let last_row = pane.term.rows.saturating_sub(1);
             let last_col = pane.term.cols.saturating_sub(1);
-            pane.sel_start = Some(CellPos { row: 0, col: 0 });
+            let top = pane.term.viewport_top();
+            pane.sel_start = Some(CellPos { row: top, col: 0 });
             pane.sel_end = Some(CellPos {
-                row: last_row,
+                row: top + last_row,
                 col: last_col,
             });
         }

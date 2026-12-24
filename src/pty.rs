@@ -78,6 +78,8 @@ impl PtyHandle {
         let shell = shell.unwrap_or(default_shell);
 
         let mut cmd = CommandBuilder::new(&shell);
+        #[cfg(target_os = "linux")]
+        crate::rendering::restore_pty(&mut cmd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "glyph-terminal");
